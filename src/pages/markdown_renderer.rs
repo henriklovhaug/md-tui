@@ -158,7 +158,10 @@ fn style_word_content<'a>(word: &Word, content: impl Into<Cow<'a, str>>) -> Span
                 .add_modifier(Modifier::CROSSED_OUT),
         ),
         WordType::White => Span::styled(content, Style::default().fg(Color::White)),
-        WordType::ListMarker => Span::styled(content, Style::default().fg(Color::White)),
+        WordType::ListMarker => Span::styled(
+            content,
+            Style::default().fg(color_config().list_marker_color),
+        ),
         WordType::BoldItalic => Span::styled(
             content,
             Style::default()
@@ -327,7 +330,7 @@ fn render_quote(area: Rect, buf: &mut Buffer, component: TextComponent, clip: Cl
                 _ => color_config().quote_default,
             })
     } else {
-        Color::White
+        color_config().quote_default
     };
     let vertical_marker = Span::styled("\u{2588}", Style::default().fg(bar_color));
 

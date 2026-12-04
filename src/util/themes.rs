@@ -84,6 +84,7 @@ impl ThemePalette {
                 table_header_fg_color: r,
                 table_header_bg_color: r,
                 quote_bg_color: r,
+                list_marker_color: r,
                 file_tree_selected_fg_color: r,
                 file_tree_page_count_color: r,
                 file_tree_name_color: r,
@@ -456,6 +457,25 @@ mod tests {
         let text = serde_json::to_string_pretty(&palette).unwrap();
         let restored: ThemePalette = serde_json::from_str(&text).unwrap();
         assert_eq!(restored.colors.link_color, palette.colors.link_color);
+    }
+
+    #[test]
+    fn presets_keep_list_markers_and_quote_bars_in_the_text_color() {
+        for name in BUILTINS.iter().skip(1) {
+            let colors = ThemePalette::builtin(name).unwrap().colors;
+            assert_eq!(colors.list_marker_color, Color::Reset, "{name}");
+            assert_eq!(colors.quote_default, Color::Reset, "{name}");
+        }
+    }
+
+    #[test]
+    fn palettes_without_a_list_marker_color_still_load() {
+        let palette = ThemePalette::builtin("Dark").unwrap();
+        let mut json = serde_json::to_value(palette).unwrap();
+        let colors = json["colors"].as_object_mut().unwrap();
+        assert!(colors.remove("list_marker_color").is_some());
+        let restored: ThemePalette = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.colors.list_marker_color, Color::Reset);
     }
 
     #[test]

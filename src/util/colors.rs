@@ -33,6 +33,9 @@ pub struct ColorConfig {
     pub table_header_fg_color: Color,
     pub table_header_bg_color: Color,
     pub quote_bg_color: Color,
+    // Absent from palettes saved before it existed
+    #[serde(default)]
+    pub list_marker_color: Color,
 
     // File tree
     pub file_tree_selected_fg_color: Color,
@@ -80,6 +83,12 @@ pub fn read_color_config_from_file() -> ColorConfig {
             &settings.get::<String>("quote_bg_color").unwrap_or_default(),
         )
         .unwrap_or(Color::Reset),
+        list_marker_color: Color::from_str(
+            &settings
+                .get::<String>("list_marker_color")
+                .unwrap_or_default(),
+        )
+        .unwrap_or(Color::White),
         code_fg_color: Color::from_str(
             &settings.get::<String>("code_fg_color").unwrap_or_default(),
         )

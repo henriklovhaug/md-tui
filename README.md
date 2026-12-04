@@ -209,6 +209,7 @@ strikethrough_color = "reset"
 
 # Block styling
 code_block_bg_color = "#2A2A2A"
+list_marker_color = "white"
 quote_bg_color = "reset"
 table_header_bg_color = "reset"
 table_header_fg_color = "yellow"
