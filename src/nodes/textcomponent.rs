@@ -45,6 +45,9 @@ pub struct TextComponent {
     height: u16,
     offset: u16,
     scroll_offset: u16,
+    /// Horizontal (sideways) scroll offset, used when a code block is wider
+    /// than the viewport. Only meaningful for a focused `CodeBlock`.
+    h_scroll: u16,
     focused: bool,
     focused_index: usize,
     owning_details_ids: Vec<u32>,
@@ -80,6 +83,7 @@ impl TextComponent {
             height: 0,
             offset: 0,
             scroll_offset: 0,
+            h_scroll: 0,
             focused: false,
             focused_index: 0,
             owning_details_ids: Vec::new(),
@@ -120,6 +124,7 @@ impl TextComponent {
             content,
             offset: 0,
             scroll_offset: 0,
+            h_scroll: 0,
             focused: false,
             focused_index: 0,
             owning_details_ids: Vec::new(),
@@ -315,6 +320,15 @@ impl TextComponent {
 
     pub fn set_scroll_offset(&mut self, offset: u16) {
         self.scroll_offset = offset;
+    }
+
+    #[must_use]
+    pub fn h_scroll(&self) -> u16 {
+        self.h_scroll
+    }
+
+    pub fn set_h_scroll(&mut self, offset: u16) {
+        self.h_scroll = offset;
     }
 
     #[must_use]
@@ -954,8 +968,10 @@ fn transform_codeblock(component: &mut TextComponent) {
         }
         HighlightInfo::Unhighlighted => (),
         HighlightInfo::Mermaid => {
-            let Ok(output) = render_with_width(&content, Some(GENERAL_CONFIG.width as usize - 5))
-            else {
+            // `width` comes from the config and can be below the 5-column
+            // margin; saturate so a tiny width can't underflow.
+            let width = (GENERAL_CONFIG.width as usize).saturating_sub(5);
+            let Ok(output) = render_with_width(&content, Some(width)) else {
                 return;
             };
 

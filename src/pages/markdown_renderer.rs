@@ -6,8 +6,11 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, Paragraph, Widget},
+    widgets::{
+        Block, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Widget,
+    },
 };
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     nodes::{
@@ -501,8 +504,29 @@ fn render_list(area: Rect, buf: &mut Buffer, component: TextComponent, clip: Cli
 }
 
 fn render_code_block(area: Rect, buf: &mut Buffer, component: TextComponent, clip: Clipping) {
-    let mut content = component
+    let viewport = area;
+    let h_scroll = component.h_scroll();
+
+    // Clip every row horizontally: start at the scroll offset and keep at most
+    // `content_width` display columns. Without the width cap a long row is laid
+    // out at its full length, which pushes text (and, via `max_width`, the
+    // background) past the viewport into the side scrollbar. Mermaid blocks are
+    // left at their natural width.
+    let is_mermaid = component
+        .meta_info()
+        .first()
+        .is_some_and(|w| w.content() == "mermaid");
+    let content_width = if is_mermaid {
+        usize::MAX
+    } else {
+        viewport.width.saturating_sub(1) as usize
+    };
+    let rows: Vec<Vec<Word>> = component
         .content()
+        .iter()
+        .map(|row| slice_words_from_row(row, h_scroll as usize, content_width))
+        .collect();
+    let mut content = rows
         .iter()
         .map(|c| Line::from(c.iter().map(style_word).collect::<Vec<_>>()))
         .collect::<Vec<_>>();
@@ -539,6 +563,16 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: TextComponent, cli
         Clipping::None => (),
     }
 
+    // The sideways-scroll hint lives on the block's bottom row. When the block
+    // is taller than the viewport that row (the bottom padding) is scrolled out
+    // of view, so reserve the last visible row for the scrollbar rather than
+    // drawing it across a line of code.
+    let scrollbar_needed = max_width > viewport.width && viewport.height > 0;
+    let bottom_padding_on_screen = matches!(clip, Clipping::None | Clipping::Upper);
+    if scrollbar_needed && !bottom_padding_on_screen && !content.is_empty() {
+        content.pop();
+    }
+
     // A focused (selected) code block gets the link-selection highlight on the
     // whole block. Words keep their syntax colors because `Cell::set_style`
     // patches: the fg-only syntax spans never override the block background.
@@ -548,16 +582,19 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: TextComponent, cli
     }
     let block = Block::default().style(block_style);
 
+    // The background fills the viewport, not `max_width`. Laying it out at the
+    // full content width would stretch it past the viewport and collide with
+    // the vertical scrollbar drawn at `area.right()`.
     let area = Rect {
-        width: max_width,
+        width: viewport.width,
         ..area
     };
 
     block.render(area, buf);
 
-    let area = if let Some(word) = component.meta_info().first()
-        && matches!(word.content(), "mermaid")
-    {
+    // Content is clipped to the viewport as well (one column of left padding).
+    // Mermaid keeps the full buffer width.
+    let area = if is_mermaid {
         Rect {
             x: area.x + 1,
             width: buf.area().width,
@@ -566,7 +603,7 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: TextComponent, cli
     } else {
         Rect {
             x: area.x + 1,
-            width: area.width.saturating_sub(1),
+            width: viewport.width.saturating_sub(1),
             ..area
         }
     };
@@ -574,6 +611,118 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: TextComponent, cli
     let paragraph = Paragraph::new(content);
 
     paragraph.render(area, buf);
+
+    if scrollbar_needed {
+        let bg = block_style.bg.unwrap_or(Color::Reset);
+        let scrollbar_area = Rect::new(
+            viewport.x,
+            viewport.y + viewport.height - 1,
+            viewport.width,
+            1,
+        );
+        let content_length = max_width as usize;
+        let position = (h_scroll as usize).min(content_length.saturating_sub(1));
+        let mut state = ScrollbarState::new(content_length)
+            .viewport_content_length(viewport.width as usize)
+            .position(position);
+        let scrollbar_color = color_config().scrollbar_color;
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("─"))
+            .thumb_symbol("━")
+            .track_style(
+                Style::default()
+                    .fg(scrollbar_color)
+                    .add_modifier(Modifier::DIM)
+                    .bg(bg),
+            )
+            .thumb_style(Style::default().fg(scrollbar_color).bg(bg));
+        ratatui::widgets::StatefulWidget::render(scrollbar, scrollbar_area, buf, &mut state);
+    }
+}
+
+/// The words of one code-block row starting at display column `offset` and
+/// spanning at most `max_width` display columns. Words entirely before
+/// `offset` are dropped; a word straddling either boundary is split. Capping
+/// the width is what keeps a long row from being laid out past the viewport.
+fn slice_words_from_row(row: &[Word], offset: usize, max_width: usize) -> Vec<Word> {
+    if offset == 0 && max_width == usize::MAX {
+        return row.to_vec();
+    }
+    let mut column = 0;
+    let mut result = Vec::new();
+    let mut visible = 0;
+    for word in row {
+        let width = word.content().width();
+        if column + width <= offset {
+            column += width;
+            continue;
+        }
+        if visible >= max_width {
+            break;
+        }
+        let remaining = max_width - visible;
+        if column >= offset {
+            // Word begins at or after the offset.
+            if width <= remaining {
+                result.push(word.clone());
+                visible += width;
+            } else {
+                let head = take_display_columns(word.content(), remaining);
+                if !head.is_empty() {
+                    result.push(Word::new(head, word.kind()));
+                }
+                break;
+            }
+        } else {
+            // Word straddles the offset: drop the leading columns.
+            let tail = drop_display_columns(word.content(), offset - column);
+            let tail_width = tail.width();
+            if tail_width <= remaining {
+                if !tail.is_empty() {
+                    result.push(Word::new(tail, word.kind()));
+                }
+                visible += tail_width;
+            } else {
+                let head = take_display_columns(&tail, remaining);
+                if !head.is_empty() {
+                    result.push(Word::new(head, word.kind()));
+                }
+                break;
+            }
+        }
+        column += width;
+    }
+    result
+}
+
+/// The substring after the first `n` display columns of `text`.
+fn drop_display_columns(text: &str, n: usize) -> String {
+    let mut width = 0;
+    for (i, c) in text.char_indices() {
+        width += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if width >= n {
+            return text[i + c.len_utf8()..].to_string();
+        }
+    }
+    String::new()
+}
+
+/// The substring covering the first `n` display columns of `text`.
+fn take_display_columns(text: &str, n: usize) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    let mut width = 0;
+    for (i, c) in text.char_indices() {
+        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if width + cw > n {
+            return text[..i].to_string();
+        }
+        width += cw;
+    }
+    text.to_string()
 }
 
 fn render_table(
@@ -667,5 +816,266 @@ mod tests {
 
         let legacy = heading_line(content, 2, HeadingStyle::Hashes);
         assert_eq!(legacy.spans[0].content, "## ");
+    }
+
+    #[test]
+    fn a_focused_code_block_renders_with_the_selection_background() {
+        let colors = color_config();
+        let area = Rect::new(0, 0, 20, 2);
+
+        let block = |focused: bool| {
+            let mut component = TextComponent::new_formatted(
+                TextNode::CodeBlock,
+                vec![vec![Word::new(
+                    "fn main() {}".to_string(),
+                    WordType::CodeBlock(Color::Reset),
+                )]],
+            );
+            if focused {
+                component.visually_select_code_block();
+            }
+            component
+        };
+
+        // Unfocused: the whole block uses the regular code background, on the
+        // text row and on the padding row below it.
+        let mut unfocused = Buffer::empty(area);
+        render_code_block(area, &mut unfocused, block(false), Clipping::None);
+        assert_eq!(unfocused[(0, 0)].bg, colors.code_block_bg_color);
+        assert_eq!(unfocused[(5, 1)].bg, colors.code_block_bg_color);
+
+        // Focused: the whole block uses the link-selection background.
+        let mut focused = Buffer::empty(area);
+        render_code_block(area, &mut focused, block(true), Clipping::None);
+        assert_eq!(focused[(0, 0)].bg, colors.link_selected_bg_color);
+        assert_eq!(focused[(5, 1)].bg, colors.link_selected_bg_color);
+        // The word keeps its own foreground on the highlighted background.
+        assert_eq!(focused[(1, 0)].fg, Color::Reset);
+    }
+
+    #[test]
+    fn slicing_drops_words_before_the_offset_and_splits_a_straddling_word() {
+        let row = vec![
+            Word::new("aaaa".to_string(), WordType::CodeBlock(Color::Reset)),
+            Word::new("bbbb".to_string(), WordType::CodeBlock(Color::Reset)),
+        ];
+
+        // No offset keeps the whole row.
+        assert_eq!(slice_words_from_row(&row, 0, usize::MAX), row);
+
+        // An offset inside the first word splits it: the head is dropped.
+        let sliced = slice_words_from_row(&row, 2, usize::MAX);
+        assert_eq!(sliced.len(), 2);
+        assert_eq!(sliced[0].content(), "aa");
+        assert_eq!(sliced[1].content(), "bbbb");
+
+        // An offset exactly on a word boundary drops whole words.
+        let sliced = slice_words_from_row(&row, 4, usize::MAX);
+        assert_eq!(sliced.len(), 1);
+        assert_eq!(sliced[0].content(), "bbbb");
+
+        // An offset past the end yields nothing.
+        assert!(slice_words_from_row(&row, 100, usize::MAX).is_empty());
+    }
+
+    #[test]
+    fn slicing_caps_a_row_to_the_requested_width() {
+        let row = vec![
+            Word::new("aaaa".to_string(), WordType::CodeBlock(Color::Reset)),
+            Word::new("bbbb".to_string(), WordType::CodeBlock(Color::Reset)),
+        ];
+
+        // A cap inside the second word keeps its head and drops the tail.
+        let sliced = slice_words_from_row(&row, 0, 5);
+        let content: String = sliced.iter().map(|w| w.content()).collect();
+        assert_eq!(content, "aaaab");
+
+        // A cap that lands mid-word splits it.
+        let sliced = slice_words_from_row(&row, 2, 3);
+        let content: String = sliced.iter().map(|w| w.content()).collect();
+        assert_eq!(content, "aab");
+
+        // A zero cap yields nothing.
+        assert!(slice_words_from_row(&row, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn taking_columns_counts_wide_characters_as_two() {
+        assert_eq!(take_display_columns("abcdef", 2), "ab");
+        assert_eq!(take_display_columns("abcdef", 6), "abcdef");
+        assert_eq!(take_display_columns("abcdef", 99), "abcdef");
+        assert_eq!(take_display_columns("abcdef", 0), "");
+        // A wide glyph is two columns, so a cap of three keeps it plus one more.
+        assert_eq!(take_display_columns("あbcd", 3), "あb");
+    }
+
+    #[test]
+    fn dropping_columns_counts_wide_characters_as_two() {
+        assert_eq!(drop_display_columns("abcdef", 2), "cdef");
+        assert_eq!(drop_display_columns("abcdef", 6), "");
+        assert_eq!(drop_display_columns("abcdef", 99), "");
+        // A wide glyph occupies two columns, so dropping two removes it whole.
+        assert_eq!(drop_display_columns("あbc", 2), "bc");
+    }
+
+    #[test]
+    fn a_scrolled_code_block_renders_from_the_scroll_offset() {
+        let area = Rect::new(0, 0, 10, 2);
+        let mut component = TextComponent::new_formatted(
+            TextNode::CodeBlock,
+            vec![vec![Word::new(
+                "abcdefgh".to_string(),
+                WordType::CodeBlock(Color::Reset),
+            )]],
+        );
+        component.set_h_scroll(4);
+
+        let mut buf = Buffer::empty(area);
+        render_code_block(area, &mut buf, component, Clipping::None);
+
+        // The block keeps its one-column left padding, and the row is sliced
+        // from column 4, so "efgh" lands right after the padding.
+        assert_eq!(buf[(0, 0)].symbol(), " ", "left padding");
+        assert_eq!(buf[(1, 0)].symbol(), "e");
+        assert_eq!(buf[(2, 0)].symbol(), "f");
+        assert_eq!(buf[(3, 0)].symbol(), "g");
+        assert_eq!(buf[(4, 0)].symbol(), "h");
+    }
+
+    #[test]
+    fn a_block_wider_than_the_viewport_shows_a_horizontal_scrollbar() {
+        // LineLength 20 makes the block 22 columns wide, well past the 6-column
+        // viewport, so the sideways-scroll hint must appear.
+        let area = Rect::new(0, 0, 6, 2);
+        let component = TextComponent::new_formatted_with_meta(
+            TextNode::CodeBlock,
+            vec![vec![Word::new(
+                "x".repeat(20),
+                WordType::CodeBlock(Color::Reset),
+            )]],
+            vec![Word::new(
+                String::new(),
+                WordType::MetaInfo(MetaData::LineLength(20)),
+            )],
+        );
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 3));
+        render_code_block(area, &mut buf, component, Clipping::None);
+
+        let bottom_row_has_scrollbar =
+            (0..area.width).any(|x| matches!(buf[(x, area.height - 1)].symbol(), "━" | "─"));
+        assert!(
+            bottom_row_has_scrollbar,
+            "wide block should show a scrollbar"
+        );
+
+        // A block whose LineLength fits the viewport (4 + 2 <= 6) has no
+        // scrollbar. Without the meta the renderer would fall back to
+        // `area.width + 2`, so the meta is what makes it "fit".
+        let narrow = TextComponent::new_formatted_with_meta(
+            TextNode::CodeBlock,
+            vec![vec![Word::new(
+                "ab".to_string(),
+                WordType::CodeBlock(Color::Reset),
+            )]],
+            vec![Word::new(
+                String::new(),
+                WordType::MetaInfo(MetaData::LineLength(4)),
+            )],
+        );
+        let mut narrow_buf = Buffer::empty(Rect::new(0, 0, 30, 3));
+        render_code_block(area, &mut narrow_buf, narrow, Clipping::None);
+        let narrow_has_scrollbar =
+            (0..area.width).any(|x| matches!(narrow_buf[(x, area.height - 1)].symbol(), "━" | "─"));
+        assert!(
+            !narrow_has_scrollbar,
+            "a fitting block should not show a scrollbar"
+        );
+    }
+
+    fn code_block_from(md: &str, parse_width: u16) -> TextComponent {
+        use crate::parser::parse_markdown;
+        let mut markdown = parse_markdown(None, md, parse_width);
+        markdown.set_scroll(0);
+        markdown
+            .components()
+            .into_iter()
+            .find(|c| c.kind() == TextNode::CodeBlock)
+            .expect("code block")
+            .clone()
+    }
+
+    fn has_scrollbar(buf: &Buffer, area: Rect, row: u16) -> bool {
+        (0..area.width).any(|x| matches!(buf[(x, row)].symbol(), "━" | "─"))
+    }
+
+    #[test]
+    fn horizontal_scrollbar_sits_on_the_bottom_padding_of_a_short_block() {
+        let wide = "x".repeat(40);
+        let comp = code_block_from(&format!("```rust\n{wide}\n```\n"), 20);
+        let area = Rect::new(0, 0, 20, comp.height() as u16);
+
+        let mut buf = Buffer::empty(area);
+        render_code_block(area, &mut buf, comp, Clipping::None);
+
+        // The scrollbar lands on the block's bottom-padding row, leaving the
+        // code row above it untouched.
+        assert!(has_scrollbar(&buf, area, area.height - 1));
+        assert!(!has_scrollbar(&buf, area, area.height - 2));
+    }
+
+    #[test]
+    fn horizontal_scrollbar_reserves_a_row_instead_of_overwriting_code_on_tall_blocks() {
+        // A block far taller than the viewport: its bottom-padding row is
+        // scrolled out of view, so the scrollbar must reserve the last visible
+        // row rather than be drawn across a line of code.
+        let many_lines: String = (1..=10)
+            .map(|i| format!("let value_{i} = compute_a_long_expression({i});\n"))
+            .collect();
+        let comp = code_block_from(&format!("```rust\n{many_lines}```\n"), 20);
+        let area = Rect::new(0, 0, 20, 5);
+
+        let mut buf = Buffer::empty(area);
+        render_code_block(area, &mut buf, comp, Clipping::Lower);
+
+        // The bottom row carries the scrollbar...
+        assert!(has_scrollbar(&buf, area, area.height - 1));
+        // ...and the row above it is code, not scrollbar.
+        assert!(!has_scrollbar(&buf, area, area.height - 2));
+    }
+
+    #[test]
+    fn a_wide_code_block_is_clipped_to_the_viewport() {
+        // LineLength 50 makes the block 52 columns wide, far past the
+        // 10-column viewport. Neither the background nor the text may extend
+        // past the viewport, or they run into the vertical scrollbar drawn at
+        // `area.right()`.
+        let area = Rect::new(0, 0, 10, 2);
+        let component = TextComponent::new_formatted_with_meta(
+            TextNode::CodeBlock,
+            vec![vec![Word::new(
+                "x".repeat(50),
+                WordType::CodeBlock(Color::Reset),
+            )]],
+            vec![Word::new(
+                String::new(),
+                WordType::MetaInfo(MetaData::LineLength(50)),
+            )],
+        );
+        // Buffer wider than the viewport so an overrun would be visible.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 3));
+        render_code_block(area, &mut buf, component, Clipping::None);
+
+        let bg = color_config().code_block_bg_color;
+        // The background fills the viewport...
+        assert_eq!(buf[(0, 0)].bg, bg, "first viewport column");
+        assert_eq!(buf[(9, 0)].bg, bg, "last viewport column");
+        // ...and stops at the edge instead of running into the side scrollbar.
+        assert_eq!(buf[(10, 0)].bg, Color::Reset, "past the viewport");
+
+        // The text is clipped to the viewport too: nine columns after the
+        // one-column left padding, and nothing beyond.
+        assert_eq!(buf[(9, 0)].symbol(), "x", "last visible text column");
+        assert_ne!(buf[(10, 0)].symbol(), "x", "text past the viewport");
     }
 }

@@ -59,6 +59,17 @@ impl From<JumpHistory> for Mode {
 #[derive(Default, Clone)]
 pub struct App {
     pub vertical_scroll: u16,
+    /// Sideways scroll offset applied to a code block that is wider than the
+    /// viewport. It applies to the focused block in code-select mode, and to the
+    /// block named by [`App::horizontal_scroll_target`] in the global view.
+    /// Reset whenever the selection changes or the target switches blocks.
+    pub horizontal_scroll: u16,
+    /// `y_offset` of the code block that `horizontal_scroll` applies to in the
+    /// global view (no selection mode active). Set by `h`/`l` when they scroll a
+    /// prominent code block sideways; `None` otherwise. `y_offset` is the block's
+    /// position in the document, so it stays valid while the view scrolls
+    /// vertically.
+    pub horizontal_scroll_target: Option<u16>,
     width: u16,
     pub selected: bool,
     pub select_index: usize,
@@ -100,6 +111,8 @@ pub struct Placement {
 impl App {
     pub fn reset(&mut self) {
         self.vertical_scroll = 0;
+        self.horizontal_scroll = 0;
+        self.horizontal_scroll_target = None;
         self.selected = false;
         self.select_index = 0;
         self.details_selected = false;
@@ -113,6 +126,9 @@ impl App {
         self.heading_index = 0;
         self.boxes = Boxes::None;
         self.help_box.close();
+        // A view-mode search leaves its query in the box; clear it so a stale
+        // query can't surface in the file tree's search box.
+        self.search_box.clear();
     }
 
     /// Blank rows drawn above the document so a placed line near its top reaches its screen row.
@@ -218,4 +234,21 @@ fn test_jump_history() {
     assert_eq!(jump_history.pop(), Jump::FileTree);
     assert_eq!(jump_history.pop(), Jump::FileTree);
     assert_eq!(jump_history.pop(), Jump::FileTree);
+}
+
+#[cfg(test)]
+#[test]
+fn reset_clears_a_stale_search_query() {
+    // A view-mode search leaves its query in the box. After a reset (e.g.
+    // opening a file from the tree) the box must be empty, or the stale query
+    // leaks into the file tree's live-filter search.
+    let mut app = App::default();
+    for c in "stale".chars() {
+        app.search_box.insert(c);
+    }
+    assert_eq!(app.search_box.content_str(), "stale");
+
+    app.reset();
+
+    assert_eq!(app.search_box.content_str(), "");
 }

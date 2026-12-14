@@ -22,6 +22,29 @@ pub fn heading_at_offset(headings: &[DocumentHeading], offset: u16) -> Option<us
         .rposition(|heading| heading.offset <= offset)
 }
 
+/// Rows of slack required around the viewport midpoint for a code block to
+/// count as "centered" rather than merely grazing the middle of the screen.
+const H_SCROLL_CENTER_BUFFER: u16 = 2;
+
+/// Whether a code block is prominent enough in the viewport `[scroll,
+/// scroll + viewport_height)` that `h`/`l` should scroll it sideways instead of
+/// half-page scrolling: it either takes up the majority of the screen, or it is
+/// centered in the viewport with a buffer of rows above and below it.
+fn code_block_is_prominent(block: &TextComponent, scroll: u16, viewport_height: u16) -> bool {
+    let top = block.y_offset();
+    let bottom = top.saturating_add(block.height());
+    let overlap = bottom
+        .min(scroll.saturating_add(viewport_height))
+        .saturating_sub(top.max(scroll));
+
+    let majority = overlap.saturating_mul(2) >= viewport_height;
+    let midpoint = scroll.saturating_add(viewport_height / 2);
+    let centered = midpoint >= top.saturating_add(H_SCROLL_CENTER_BUFFER)
+        && midpoint.saturating_add(H_SCROLL_CENTER_BUFFER) <= bottom;
+
+    majority || centered
+}
+
 pub struct ComponentRoot {
     file_name: Option<String>,
     components: Vec<Component>,
@@ -196,13 +219,19 @@ impl ComponentRoot {
                 let height = comp.y_offset();
                 comp.content().iter().enumerate().for_each(|(index, row)| {
                     row.iter().for_each(|c| {
-                        // A selected inline `code` span is marked `Selected`
-                        // too, but it is not a link.
-                        let selected_link =
-                            c.kind() == WordType::Selected && c.previous_type() != WordType::Code;
-                        if matches!(c.kind(), WordType::Link | WordType::FootnoteInline)
-                            || selected_link
-                        {
+                        // Search highlights and selected annotations also use
+                        // `WordType::Selected`; count one as a link only when it
+                        // was a link before selection, or these indices drift
+                        // from `num_links` and link selection breaks.
+                        let is_link = match c.kind() {
+                            WordType::Link | WordType::FootnoteInline => true,
+                            WordType::Selected => matches!(
+                                c.previous_type(),
+                                WordType::Link | WordType::FootnoteInline
+                            ),
+                            _ => false,
+                        };
+                        if is_link {
                             indexes.push((count, height + index as u16));
                             count += 1;
                         }
@@ -271,7 +300,7 @@ impl ComponentRoot {
         for component in &mut self.components {
             component.set_y_offset(y_offset);
             component.set_scroll_offset(scroll);
-            y_offset += component.height();
+            y_offset = y_offset.saturating_add(component.height());
         }
     }
 
@@ -325,6 +354,26 @@ impl ComponentRoot {
             offset = offset.saturating_add(height);
         }
         best
+    }
+
+    /// The code block that `h`/`l` should scroll sideways in the global view:
+    /// the block with the largest overlap with the viewport `[scroll,
+    /// scroll + viewport_height)`, but only when it is prominent enough to be
+    /// what the reader is looking at — see [`code_block_is_prominent`]. Returns
+    /// `None` when no block qualifies, so the caller falls back to half-page
+    /// scrolling.
+    #[must_use]
+    pub fn horizontal_scroll_target(
+        &self,
+        scroll: u16,
+        viewport_height: u16,
+    ) -> Option<&TextComponent> {
+        let block = self.code_block_under(scroll, viewport_height)?;
+        if code_block_is_prominent(block, scroll, viewport_height) {
+            Some(block)
+        } else {
+            None
+        }
     }
 
     /// The text component rendered at document row `row`, together with the
@@ -400,9 +449,9 @@ impl ComponentRoot {
                     {
                         return Ok(y_offset);
                     }
-                    y_offset += comp.height();
+                    y_offset = y_offset.saturating_add(comp.height());
                 }
-                Component::Image(e) => y_offset += e.height(),
+                Component::Image(e) => y_offset = y_offset.saturating_add(e.height()),
             }
         }
         Err(format!("Heading not found: {heading}"))
@@ -848,5 +897,68 @@ mod heading_tests {
             }
         }
         assert_eq!(markdown.headings().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod horizontal_scroll_tests {
+    use crate::parser::parse_markdown;
+
+    /// A code block taller than the viewport covers all of it, so it takes up
+    /// the majority of the screen and is a scroll target.
+    #[test]
+    fn a_code_block_taller_than_the_viewport_is_a_scroll_target() {
+        let code: String = (0..30).map(|i| format!("line{i};\n")).collect();
+        let mut markdown = parse_markdown(None, &format!("```rust\n{code}```\n"), 50);
+        markdown.set_scroll(0);
+        // A 20-row viewport is entirely covered by the 30+-row block.
+        assert!(markdown.horizontal_scroll_target(0, 20).is_some());
+    }
+
+    /// A small block centered in the viewport — midpoint inside it with a buffer
+    /// from its edges — is a scroll target even though it is not a majority.
+    #[test]
+    fn a_code_block_centered_in_the_viewport_is_a_scroll_target() {
+        let text_above: String = (0..30).map(|i| format!("line {i}\n\n")).collect();
+        let code: String = (0..6).map(|i| format!("let x{i} = {i};\n")).collect();
+        let doc = format!("{text_above}```rust\n{code}```\n");
+        let mut markdown = parse_markdown(None, &doc, 50);
+        markdown.set_scroll(0);
+
+        let viewport_height = 20u16;
+        let block = markdown.code_block_under(0, 1000).expect("a code block");
+        // Center the viewport on the block.
+        let scroll = block
+            .y_offset()
+            .saturating_add(block.height() / 2)
+            .saturating_sub(viewport_height / 2);
+
+        assert!(
+            markdown
+                .horizontal_scroll_target(scroll, viewport_height)
+                .is_some(),
+            "a block centered in the viewport should be a scroll target"
+        );
+    }
+
+    /// A block sitting only at the top of the viewport, with the midpoint far
+    /// below it in the text, is not prominent enough to scroll.
+    #[test]
+    fn a_code_block_only_at_the_top_edge_is_not_a_scroll_target() {
+        let below: String = (0..40).map(|i| format!("line {i}\n\n")).collect();
+        let doc = format!("```rust\nfn a() {{}}\n```\n\n{below}");
+        let mut markdown = parse_markdown(None, &doc, 50);
+        markdown.set_scroll(0);
+        // The one-row block covers a small fraction of the 20-row viewport and
+        // the midpoint lands in the text below it.
+        assert!(markdown.horizontal_scroll_target(0, 20).is_none());
+    }
+
+    /// A document with no code block has no scroll target.
+    #[test]
+    fn a_document_without_code_blocks_has_no_scroll_target() {
+        let mut markdown = parse_markdown(None, "just some text\n", 50);
+        markdown.set_scroll(0);
+        assert!(markdown.horizontal_scroll_target(0, 20).is_none());
     }
 }

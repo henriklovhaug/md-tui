@@ -7,7 +7,7 @@ use crate::{
     nodes::{
         root::{ComponentRoot, heading_at_offset},
         textcomponent::{TextComponent, TextNode},
-        word::WordType,
+        word::{MetaData, WordType},
     },
     pages::file_explorer::FileTree,
     parser::parse_markdown,
@@ -73,6 +73,7 @@ fn nothing_to_escape(app: &App, markdown: &ComponentRoot, file_tree: &FileTree) 
                 && !app.details_selected
                 && !app.annotation_selected
                 && !app.code_selected
+                && app.horizontal_scroll_target.is_none()
                 && markdown.search_results_heights().is_empty()
         }
     }
@@ -241,6 +242,53 @@ fn keyboard_mode_view(
     height: u16,
     watcher: &mut PollWatcher,
 ) -> KeyBoardAction {
+    // In code-select mode the arrows scroll the focused block sideways instead
+    // of paging vertically; every other mode keeps the default paging.
+    if app.boxes == Boxes::None
+        && app.code_selected
+        && matches!(key, KeyCode::Left | KeyCode::Right)
+    {
+        if let Ok(block) = markdown.selected_code_block() {
+            scroll_code_block_horizontal(key, app, block);
+        }
+        return KeyBoardAction::Continue;
+    }
+
+    // In the global view (no selection mode) `h`/`l` take on a second job: when a
+    // code block is prominently in view — centered with a buffer, or filling the
+    // majority of the screen — and is wider than the viewport, they scroll that
+    // block sideways instead of paging half a page. Anywhere else they keep their
+    // half-page role.
+    if app.boxes == Boxes::None
+        && !app.selected
+        && !app.details_selected
+        && !app.annotation_selected
+        && !app.code_selected
+    {
+        let is_half_page_up = key == KeyCode::Char(KEY_CONFIG.half_page_up);
+        let is_half_page_down = key == KeyCode::Char(KEY_CONFIG.half_page_down);
+        if is_half_page_up || is_half_page_down {
+            if let Some(block) = markdown.horizontal_scroll_target(app.vertical_scroll, height)
+                && code_block_is_wider_than_viewport(block, app.width())
+            {
+                // Switching to a different block restarts it at its left edge.
+                if app.horizontal_scroll_target != Some(block.y_offset()) {
+                    app.horizontal_scroll = 0;
+                }
+                app.horizontal_scroll_target = Some(block.y_offset());
+                let direction = if is_half_page_down {
+                    KeyCode::Right
+                } else {
+                    KeyCode::Left
+                };
+                scroll_code_block_horizontal(direction, app, block);
+                return KeyBoardAction::Continue;
+            }
+            // No prominent (and wide) block here: drop any stale target and let
+            // the key fall through to its half-page action.
+            app.horizontal_scroll_target = None;
+        }
+    }
     match app.boxes {
         Boxes::Error => match key {
             KeyCode::Enter | KeyCode::Esc => {
@@ -257,6 +305,12 @@ fn keyboard_mode_view(
                 let query = app.search_box.content_str();
 
                 markdown.deselect();
+                // `deselect` clears the focused component; drop the stale
+                // flags so later keys don't act on a selection that is gone.
+                app.selected = false;
+                app.details_selected = false;
+                app.annotation_selected = false;
+                app.code_selected = false;
 
                 markdown.find_and_mark(query);
 
@@ -340,6 +394,7 @@ fn keyboard_mode_view(
                     app.vertical_scroll = if let Ok(scroll) = markdown
                         .select_code_item(app.code_select_index, app.code_select_includes_inline)
                     {
+                        app.horizontal_scroll = 0;
                         scroll.saturating_sub(height / 3)
                     } else {
                         app.vertical_scroll
@@ -383,6 +438,7 @@ fn keyboard_mode_view(
                     app.vertical_scroll = if let Ok(scroll) = markdown
                         .select_code_item(app.code_select_index, app.code_select_includes_inline)
                     {
+                        app.horizontal_scroll = 0;
                         scroll.saturating_sub(height / 3)
                     } else {
                         app.vertical_scroll
@@ -457,6 +513,7 @@ fn keyboard_mode_view(
                     app.selected = true;
                     app.details_selected = false;
                     app.annotation_selected = false;
+                    app.code_selected = false;
                     markdown.deselect_details();
                 } else {
                     // Something weird must have happened at this point
@@ -486,6 +543,7 @@ fn keyboard_mode_view(
                 app.selected = true;
                 app.details_selected = false;
                 app.annotation_selected = false;
+                app.code_selected = false;
                 markdown.deselect_details();
                 app.vertical_scroll = if let Ok(scroll) = markdown.select(app.select_index) {
                     scroll.saturating_sub(height / 3)
@@ -506,10 +564,11 @@ fn keyboard_mode_view(
                     return KeyBoardAction::Continue;
                 }
 
-                // Clear any link selection first — the two modes are
-                // mutually exclusive.
+                // Clear any other selection mode — they are mutually
+                // exclusive.
                 app.selected = false;
                 app.annotation_selected = false;
+                app.code_selected = false;
                 markdown.deselect();
 
                 let next_idx = if app.details_selected {
@@ -545,6 +604,7 @@ fn keyboard_mode_view(
 
                 app.selected = false;
                 app.details_selected = false;
+                app.code_selected = false;
                 markdown.deselect();
                 markdown.deselect_details();
 
@@ -666,6 +726,8 @@ fn keyboard_mode_view(
                 markdown.deselect_details();
                 app.annotation_selected = false;
                 app.code_selected = false;
+                app.horizontal_scroll = 0;
+                app.horizontal_scroll_target = None;
             }
 
             Action::Enter => {
@@ -679,6 +741,12 @@ fn keyboard_mode_view(
                 // multiple toggles without re-pressing `D`.
                 if app.details_selected {
                     if markdown.toggle_selected_details().is_ok() {
+                        // Folding shrinks the document; clamp so the view can't
+                        // land past the end.
+                        app.vertical_scroll = cmp::min(
+                            app.vertical_scroll,
+                            markdown.height().saturating_sub(height / 2),
+                        );
                         markdown.set_scroll(app.vertical_scroll);
                     }
                     return KeyBoardAction::Continue;
@@ -710,7 +778,9 @@ fn keyboard_mode_view(
                             app.message_box
                                 .set_message(format!("Could not find heading {heading}"));
                             app.boxes = Boxes::Error;
+                            // `deselect` drops the focused link; the flag goes with it.
                             markdown.deselect();
+                            app.selected = false;
                             return KeyBoardAction::Continue;
                         };
                     }
@@ -850,6 +920,8 @@ fn cycle_code_selection(
     app.code_select_index = next_idx;
     app.code_selected = true;
     app.code_select_includes_inline = include_inline;
+    // A newly selected item restarts at its left edge.
+    app.horizontal_scroll = 0;
     app.vertical_scroll = if let Ok(scroll) = markdown.select_code_item(next_idx, include_inline) {
         scroll.saturating_sub(height / 3)
     } else {
@@ -1034,7 +1106,7 @@ fn selected_text_to_copy(
     markdown: &ComponentRoot,
     height: u16,
 ) -> Result<String, String> {
-    if app.annotation_selected {
+    let text = if app.annotation_selected {
         markdown
             .selected_annotation()
             .map(|(_quote, comment)| comment.to_string())
@@ -1053,7 +1125,16 @@ fn selected_text_to_copy(
         code_text_to_copy(markdown, app.vertical_scroll, height)
             .or_else(|| text_at_cursor(markdown, app.vertical_scroll, height))
             .ok_or_else(|| "Nothing to copy at the cursor".to_string())
-    }
+    };
+
+    // Copying an empty target would place an empty string on the clipboard.
+    text.and_then(|text| {
+        if text.is_empty() {
+            Err("Nothing to copy at the cursor".to_string())
+        } else {
+            Ok(text)
+        }
+    })
 }
 
 /// The code text at the current scroll position, if any.
@@ -1074,6 +1155,50 @@ fn code_text_to_copy(markdown: &ComponentRoot, scroll: u16, height: u16) -> Opti
     markdown
         .code_block_under(scroll, height)
         .map(code_block_text)
+}
+
+/// Columns moved per Left/Right (or `h`/`l`) press while a code block is being
+/// scrolled sideways.
+const HORIZONTAL_SCROLL_STEP: u16 = 4;
+
+/// Scroll `component` sideways by [`HORIZONTAL_SCROLL_STEP`] columns, clamped
+/// so it never scrolls past its right edge.
+fn scroll_code_block_horizontal(key: KeyCode, app: &mut App, component: &TextComponent) {
+    let content_width = code_block_content_width(component);
+
+    // Mirror the renderer's document area width so the clamp matches what is
+    // actually drawn.
+    let viewport = app.width().saturating_sub(3);
+    let max_scroll = content_width.saturating_sub(viewport);
+
+    app.horizontal_scroll = match key {
+        KeyCode::Right => app
+            .horizontal_scroll
+            .saturating_add(HORIZONTAL_SCROLL_STEP)
+            .min(max_scroll),
+        _ => app.horizontal_scroll.saturating_sub(HORIZONTAL_SCROLL_STEP),
+    };
+}
+
+/// The content width the renderer computes for a code block: its longest line
+/// plus the two padding columns. Without a LineLength meta the block fits the
+/// viewport, so the width is 0 and there is nothing to scroll.
+fn code_block_content_width(component: &TextComponent) -> u16 {
+    component
+        .meta_info()
+        .iter()
+        .find_map(|f| match f.kind() {
+            WordType::MetaInfo(MetaData::LineLength(len)) => Some(len),
+            _ => None,
+        })
+        .map_or(0, |len| len + 2)
+}
+
+/// Whether a code block is wider than the document viewport, so there is
+/// something to scroll sideways. Mirrors the renderer's document area width.
+fn code_block_is_wider_than_viewport(block: &TextComponent, app_width: u16) -> bool {
+    let viewport = app_width.saturating_sub(3);
+    code_block_content_width(block) > viewport
 }
 
 /// Reconstruct the source text of a code block from its rendered rows.
@@ -1655,6 +1780,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn copying_an_empty_code_block_reports_nothing_to_copy() {
+        // An empty fence leaves no rows, so the reconstructed text is empty.
+        // Copying it must not place an empty string on the clipboard with a
+        // confusing "Copied to clipboard:" confirmation.
+        let markdown = parsed("```\n```\n");
+        let app = App::default();
+        assert!(
+            selected_text_to_copy(&app, &markdown, 20).is_err(),
+            "an empty code block has nothing to copy"
+        );
+    }
+
+    #[test]
+    fn copying_an_empty_selected_code_block_reports_nothing_to_copy() {
+        let mut markdown = parsed("```\n```\n");
+        markdown
+            .select_code_item(0, false)
+            .expect("the empty code block is selectable");
+        let mut app = App::default();
+        app.code_selected = true;
+        assert!(selected_text_to_copy(&app, &markdown, 20).is_err());
+    }
+
     // --- copying code -------------------------------------------------------
 
     fn first_code_block(markdown: &str) -> TextComponent {
@@ -2075,12 +2224,333 @@ mod tests {
         );
     }
 
+    // --- horizontal scrolling -----------------------------------------------
+
+    /// A document with one code block whose single line is wider than any
+    /// plausible viewport, with that block already selected.
+    fn wide_selected_code_block() -> (ComponentRoot, App) {
+        let long_line = "x".repeat(100);
+        let mut markdown = parsed(&format!("```rust\n{long_line}\n```\n"));
+        markdown
+            .select_code_item(0, false)
+            .expect("select code block");
+        let mut app = App::default();
+        app.code_selected = true;
+        app.set_width(50);
+        (markdown, app)
+    }
+
+    /// The content width the renderer would compute for the selected block.
+    fn selected_block_content_width(markdown: &ComponentRoot) -> u16 {
+        markdown
+            .selected_code_block()
+            .expect("selected block")
+            .meta_info()
+            .iter()
+            .find_map(|f| match f.kind() {
+                WordType::MetaInfo(MetaData::LineLength(len)) => Some(len),
+                _ => None,
+            })
+            .map_or(0, |len| len + 2)
+    }
+
+    #[test]
+    fn scroll_code_block_horizontal_advances_and_clamps() {
+        let (markdown, mut app) = wide_selected_code_block();
+        let block = markdown.selected_code_block().expect("selected block");
+
+        let max_scroll =
+            selected_block_content_width(&markdown).saturating_sub(app.width().saturating_sub(3));
+        assert!(
+            max_scroll > HORIZONTAL_SCROLL_STEP,
+            "the test block must be wider than the viewport"
+        );
+
+        scroll_code_block_horizontal(KeyCode::Right, &mut app, block);
+        assert_eq!(app.horizontal_scroll, HORIZONTAL_SCROLL_STEP);
+
+        // Scrolling far past the right edge clamps instead of running away.
+        for _ in 0..200 {
+            scroll_code_block_horizontal(KeyCode::Right, &mut app, block);
+        }
+        assert_eq!(app.horizontal_scroll, max_scroll);
+
+        scroll_code_block_horizontal(KeyCode::Left, &mut app, block);
+        assert_eq!(app.horizontal_scroll, max_scroll - HORIZONTAL_SCROLL_STEP);
+
+        // Left from the left edge stays put.
+        app.horizontal_scroll = 0;
+        scroll_code_block_horizontal(KeyCode::Left, &mut app, block);
+        assert_eq!(app.horizontal_scroll, 0);
+    }
+
+    #[test]
+    fn arrow_keys_scroll_the_block_in_code_mode_instead_of_paging() {
+        let long_line = "x".repeat(100);
+        let mut markdown = parsed(&format!("```rust\n{long_line}\n```\n"));
+        let mut app = App::default();
+        app.mode = Mode::View;
+        app.set_width(50);
+        let mut watcher = test_watcher();
+
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.select_code),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert!(app.code_selected);
+
+        let scroll_before = app.vertical_scroll;
+        handle_keyboard_input(
+            KeyCode::Right,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+
+        assert_eq!(app.horizontal_scroll, HORIZONTAL_SCROLL_STEP);
+        assert_eq!(
+            app.vertical_scroll, scroll_before,
+            "arrows must not page vertically while a block is selected"
+        );
+    }
+
     #[test]
     fn a_selected_inline_span_is_not_counted_as_a_link() {
         let mut markdown = parsed("Intro `one` text.\n\nSee [the docs](https://example.com).\n");
         markdown.set_scroll(0);
         markdown.select_code_item(0, true).expect("select span");
         assert_eq!(markdown.link_index_and_height().len(), 1);
+    }
+
+    #[test]
+    fn arrow_keys_still_page_vertically_outside_code_mode() {
+        // A tall document so a page down actually moves the viewport.
+        let text: String = (0..30).map(|i| format!("line {i}\n\n")).collect();
+        let mut markdown = parsed(&text);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let mut watcher = test_watcher();
+
+        let scroll_before = app.vertical_scroll;
+        handle_keyboard_input(
+            KeyCode::Right,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+
+        assert_eq!(
+            app.horizontal_scroll, 0,
+            "no sideways scroll outside code mode"
+        );
+        assert!(
+            app.vertical_scroll > scroll_before,
+            "Right should still page down outside code mode"
+        );
+    }
+
+    #[test]
+    fn leaving_code_mode_resets_the_horizontal_scroll() {
+        let long_line = "x".repeat(100);
+        let mut markdown = parsed(&format!("```rust\n{long_line}\n```\n"));
+        let mut app = App::default();
+        app.mode = Mode::View;
+        app.set_width(50);
+        let mut watcher = test_watcher();
+
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.select_code),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        handle_keyboard_input(
+            KeyCode::Right,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert!(app.horizontal_scroll > 0);
+
+        // Escape exits code mode and rewinds the block.
+        handle_keyboard_input(
+            KeyCode::Esc,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert!(!app.code_selected);
+        assert_eq!(app.horizontal_scroll, 0);
+    }
+
+    // --- global sideways scrolling via h/l -----------------------------------
+
+    /// A tall, wide code block that fills the viewport: prominent (majority of
+    /// the screen) and wider than the viewport, so `h`/`l` should scroll it in
+    /// the global view.
+    fn prominent_wide_code_block() -> (ComponentRoot, App) {
+        let long_line = "x".repeat(100);
+        let code: String = (0..30).map(|i| format!("line{i} {long_line}\n")).collect();
+        let mut markdown = parsed(&format!("```rust\n{code}```\n"));
+        let mut app = App::default();
+        app.mode = Mode::View;
+        app.set_width(50);
+        // The prominence check reads `y_offset`, which is only assigned during
+        // layout, so lay the document out before sending keys.
+        markdown.set_scroll(app.vertical_scroll);
+        (markdown, app)
+    }
+
+    #[test]
+    fn h_and_l_scroll_a_prominent_wide_code_block_in_the_global_view() {
+        let (mut markdown, mut app) = prominent_wide_code_block();
+        let mut watcher = test_watcher();
+
+        // `l` (half_page_down) scrolls the block right.
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.half_page_down),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert_eq!(
+            app.horizontal_scroll, HORIZONTAL_SCROLL_STEP,
+            "'l' should scroll the prominent block sideways"
+        );
+        assert!(
+            app.horizontal_scroll_target.is_some(),
+            "the scrolled block becomes the global target"
+        );
+        assert_eq!(
+            app.vertical_scroll, 0,
+            "'l' must not page vertically while scrolling a block"
+        );
+
+        // `h` (half_page_up) scrolls it back to the left edge.
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.half_page_up),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert_eq!(app.horizontal_scroll, 0, "'h' should rewind the block");
+    }
+
+    #[test]
+    fn h_and_l_still_half_page_when_there_is_no_code_block() {
+        let text: String = (0..40).map(|i| format!("line {i}\n\n")).collect();
+        let mut markdown = parsed(&text);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        app.set_width(50);
+        markdown.set_scroll(app.vertical_scroll);
+        let mut watcher = test_watcher();
+
+        let scroll_before = app.vertical_scroll;
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.half_page_down),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+
+        assert_eq!(
+            app.horizontal_scroll, 0,
+            "no sideways scroll without a code block"
+        );
+        assert!(
+            app.vertical_scroll > scroll_before,
+            "'l' should still half-page down over plain text"
+        );
+    }
+
+    #[test]
+    fn h_and_l_half_page_when_the_prominent_code_block_is_not_wide() {
+        // A tall block (prominent) whose lines fit the viewport: there is nothing
+        // to scroll sideways, so `l` keeps its half-page role.
+        let code: String = (0..30).map(|i| format!("line{i};\n")).collect();
+        let mut markdown = parsed(&format!("```rust\n{code}```\n"));
+        let mut app = App::default();
+        app.mode = Mode::View;
+        app.set_width(80);
+        markdown.set_scroll(app.vertical_scroll);
+        let mut watcher = test_watcher();
+
+        let scroll_before = app.vertical_scroll;
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.half_page_down),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+
+        assert_eq!(
+            app.horizontal_scroll, 0,
+            "a narrow block has nothing to scroll sideways"
+        );
+        assert!(
+            app.vertical_scroll > scroll_before,
+            "'l' should half-page down instead of scrolling a narrow block"
+        );
+    }
+
+    #[test]
+    fn escape_clears_the_global_horizontal_scroll_target() {
+        let long_line = "x".repeat(100);
+        let code: String = (0..30).map(|i| format!("line{i} {long_line}\n")).collect();
+        let mut markdown = parsed(&format!("intro line\n\n```rust\n{code}```\n"));
+        let mut app = App::default();
+        app.mode = Mode::View;
+        app.set_width(50);
+        markdown.set_scroll(app.vertical_scroll);
+        let mut watcher = test_watcher();
+
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.half_page_down),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert!(app.horizontal_scroll_target.is_some());
+        assert!(app.horizontal_scroll > 0);
+
+        // The active target keeps Escape from quitting the app, so it reaches
+        // the clear-everything path that drops the target. This keeps the test
+        // independent of the `escape_quits` config.
+        handle_keyboard_input(
+            KeyCode::Esc,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert!(app.horizontal_scroll_target.is_none());
+        assert_eq!(app.horizontal_scroll, 0);
     }
 
     // --- copy confirmation --------------------------------------------------
@@ -2112,6 +2582,236 @@ mod tests {
         assert_eq!(
             copy_confirmation(&text),
             format!("Copied {} characters to clipboard", text.chars().count())
+        );
+    }
+
+    // --- stale selection state ----------------------------------------------
+
+    /// A document with one of each selectable thing: link, annotation, code
+    /// block and details summary.
+    const MIXED_DOCUMENT: &str = concat!(
+        "See [the docs](https://example.com).\n\n",
+        "{==result==}{>>check this<<}.\n\n",
+        "```rust\nfn main() {}\n```\n\n",
+        "<details>\n<summary>More</summary>\n\nBody.\n\n</details>\n",
+    );
+
+    fn test_watcher() -> notify::PollWatcher {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        notify::PollWatcher::new(tx, notify::Config::default()).expect("poll watcher")
+    }
+
+    #[test]
+    fn entering_other_selection_modes_clears_code_selection() {
+        for select_key in [
+            KEY_CONFIG.select_link,
+            KEY_CONFIG.select_link_alt,
+            KEY_CONFIG.select_details,
+            KEY_CONFIG.select_annotation,
+        ] {
+            let mut markdown = parsed(MIXED_DOCUMENT);
+            let mut app = App::default();
+            app.mode = Mode::View;
+            let mut watcher = test_watcher();
+
+            // Enter code selection mode, then a different selection mode.
+            handle_keyboard_input(
+                KeyCode::Char(KEY_CONFIG.select_code),
+                &mut app,
+                &mut markdown,
+                &mut FileTree::default(),
+                20,
+                &mut watcher,
+            );
+            assert!(app.code_selected, "code mode should be active");
+            handle_keyboard_input(
+                KeyCode::Char(select_key),
+                &mut app,
+                &mut markdown,
+                &mut FileTree::default(),
+                20,
+                &mut watcher,
+            );
+
+            assert!(
+                !app.code_selected,
+                "{select_key} mode should clear the code selection"
+            );
+        }
+    }
+
+    #[test]
+    fn searching_does_not_leave_a_stale_link_selection() {
+        let mut markdown = parsed("See [the docs](https://example.com) for docs.");
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let mut watcher = test_watcher();
+
+        // Select a link, then run a search from the search box.
+        markdown.select(0).expect("select link");
+        app.selected = true;
+        app.boxes = Boxes::Search;
+        for c in "docs".chars() {
+            app.search_box.insert(c);
+        }
+        handle_keyboard_input(
+            KeyCode::Enter,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+
+        // The search deselects the document, so the app flags must not go
+        // stale.
+        assert!(!app.selected, "search should clear the link selection");
+
+        // Pressing Enter again must not act on the unfocused document.
+        handle_keyboard_input(
+            KeyCode::Enter,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+    }
+
+    #[test]
+    fn a_failed_internal_link_does_not_leave_a_stale_selection() {
+        let mut markdown = parsed("See [the docs](#nonexistent-heading).");
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let mut watcher = test_watcher();
+
+        markdown.select(0).expect("select link");
+        app.selected = true;
+
+        // The heading does not exist: an error is shown and the document
+        // selection is dropped.
+        handle_keyboard_input(
+            KeyCode::Enter,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert_eq!(app.boxes, Boxes::Error);
+        assert!(!app.selected, "the failed link should drop the selection");
+
+        // Dismiss the error and press Enter again: nothing is selected, so
+        // this must be a no-op rather than a panic on the unfocused document.
+        handle_keyboard_input(
+            KeyCode::Esc,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        handle_keyboard_input(
+            KeyCode::Enter,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+    }
+
+    #[test]
+    fn selecting_a_link_after_a_search_does_not_panic() {
+        // A document with a searchable word but no links at all.
+        let mut markdown = parsed("This text mentions foo but has no links.\n");
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let mut watcher = test_watcher();
+
+        // Search for "foo", which marks it as a highlight (WordType::Selected).
+        app.boxes = Boxes::Search;
+        for c in "foo".chars() {
+            app.search_box.insert(c);
+        }
+        handle_keyboard_input(
+            KeyCode::Enter,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+
+        // Press the select-link key. Before the fix the search highlight was
+        // counted as a link, `select` failed, and `app.selected` was left set
+        // with nothing focused — a stale selection.
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.select_link),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert!(
+            !app.selected,
+            "a search highlight is not a link, so no selection should be active"
+        );
+
+        // Press Enter. Before the fix this panicked on the unfocused document;
+        // now it just dismisses the "No links found" error box.
+        handle_keyboard_input(
+            KeyCode::Enter,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+    }
+
+    #[test]
+    fn folding_details_clamps_the_scroll_position() {
+        // A tall `<details open>` body so folding removes many rows: the
+        // document must stay taller than the scroll offset before the fold,
+        // otherwise the clamp is not exercised.
+        let body: String = (0..20).map(|i| format!("body line {i}\n\n")).collect();
+        let doc = format!(
+            "<details open>\n<summary>More</summary>\n\n{body}</details>\n\nAfter the block.\n"
+        );
+        let mut markdown = parsed(&doc);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let mut watcher = test_watcher();
+
+        markdown.select_details(0).expect("select details");
+        app.details_selected = true;
+        // Scroll near the bottom of the *unfolded* document.
+        app.vertical_scroll = markdown.height().saturating_sub(10);
+
+        // Folding removes the body, so the document shrinks; the scroll
+        // position must be clamped to the new bounds, or the view lands past
+        // the end and renders nothing.
+        let height_before = markdown.height();
+        handle_keyboard_input(
+            KeyCode::Enter,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+
+        assert!(
+            markdown.height() < height_before,
+            "folding should shrink the document"
+        );
+        let max_scroll = markdown.height().saturating_sub(20 / 2);
+        assert!(
+            app.vertical_scroll <= max_scroll,
+            "scroll {} exceeds the folded document's max {max_scroll}",
+            app.vertical_scroll
         );
     }
 }
