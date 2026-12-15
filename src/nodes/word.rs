@@ -91,7 +91,6 @@ impl From<MdParseEnum> for WordType {
             | MdParseEnum::Footnote
             | MdParseEnum::Table
             | MdParseEnum::TableCell
-            | MdParseEnum::Task
             | MdParseEnum::UnorderedList
             | MdParseEnum::TableSeparator => {
                 unreachable!("Edit this or pest file to fix for value: {:?}", value)

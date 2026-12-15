@@ -45,9 +45,9 @@ footnote_ref           =  { (!"]" ~ ANY)+ }
 footnote_ref_container = _{ (NEWLINE | WHITESPACE_S*)? ~ "[^" ~ footnote_ref ~ "]" }
 
 // Prefixes
-task_open         =  { "- [ ] " }
-task_complete     =  { "- [x] " | "- [X] " }
-task_prefix       = _{ task_open | task_complete }
+task_open         =  { "[ ] " }
+task_complete     =  { "[x] " | "[X] " }
+task_marker       = _{ task_open | task_complete }
 quote_prefix      = _{ ">" }
 code_block_prefix =  { "```" | "~~~" }
 table_prefix      =  { "|" }
@@ -55,14 +55,14 @@ list_prefix       =  { (WHITESPACE_S* ~ "-") | (NUMBER+ ~ ". ") }
 heading_prefix    =  { "#" }
 
 forbidden_sentence_prefix = {
-    NEWLINE ~ WHITESPACE_S* ~ (image | task_prefix | quote_prefix | code_block_prefix | table_prefix | list_prefix | heading_prefix | details_open_tag | details_close_tag)
+    NEWLINE ~ WHITESPACE_S* ~ (image | quote_prefix | code_block_prefix | table_prefix | list_prefix | heading_prefix | details_open_tag | details_close_tag)
 }
 
 // Emphasis may span a soft line break, but not a blank line or the start of
 // another block. Without this boundary, an unmatched `*` can consume tables
 // and headings until a much later asterisk happens to close it.
 emphasis_newline = _{
-    NEWLINE ~ !(WHITESPACE_S* ~ (NEWLINE | image | task_prefix | code_block_prefix | table_prefix | list_prefix | heading_prefix | details_open_tag | details_close_tag))
+    NEWLINE ~ !(WHITESPACE_S* ~ (NEWLINE | image | code_block_prefix | table_prefix | list_prefix | heading_prefix | details_open_tag | details_close_tag))
 }
 
 // Lines
@@ -121,7 +121,7 @@ table_body_cell    =  { "|" ~ WHITESPACE_S* ~ t_sentence* ~ WHITESPACE_S* ~ (("|
 table_cell_content = _{ "|" ~ WHITESPACE_S* ~ t_sentence* ~ WHITESPACE_S* ~ ("|" ~ " "* ~ NEWLINE)? }
 table_separator    =  { ("|"? ~ (WHITESPACE_S | ":")* ~ "-"+ ~ (WHITESPACE_S | ":")* ~ "|") }
 
-u_list = { indent ~ ("-" | "*") ~ WHITESPACE_S ~ sentence+ }
+u_list = { indent ~ ("-" | "*") ~ WHITESPACE_S ~ ((task_marker ~ sentence*) | sentence+) }
 o_list = { indent ~ o_list_counter ~ sentence+ }
 
 // Headings
@@ -156,7 +156,6 @@ table               = {
 }
 
 quote          = { (NEWLINE? ~ WHITESPACE_S* ~ ">" ~ ((quote_marking | sentence | " ")+ | NEWLINE))+ }
-task           = { NEWLINE? ~ task_prefix ~ sentence }
 footnote       = { NEWLINE? ~ "[^" ~ footnote_ref ~ "]" ~ footnote_sentence+ }
 block_sep      = { NEWLINE }
 horizontal_sep = { NEWLINE? ~ "---" ~ "-"* }
@@ -172,12 +171,12 @@ summary_close_tag = _{ ^"</summary>" }
 summary_text      =  { (!summary_close_tag ~ (NEWLINE | ANY))+ }
 summary           =  { summary_open_tag ~ summary_text ~ summary_close_tag }
 details_body      =  {
-    (!details_close_tag ~ (horizontal_sep | image | footnote | task | comment | table | quote | list_container | code_block | heading | details | paragraph | block_sep | WHITESPACE_S))*
+    (!details_close_tag ~ (horizontal_sep | image | footnote | comment | table | quote | list_container | code_block | heading | details | paragraph | block_sep | WHITESPACE_S))*
 }
 details           =  {
     NEWLINE? ~ details_open_tag ~ (NEWLINE | WHITESPACE_S)* ~ summary? ~ (NEWLINE | WHITESPACE_S)* ~ details_body ~ details_close_tag
 }
 
 txt = {
-    (horizontal_sep | image | footnote | task | comment | table | quote | list_container | code_block | heading | details | paragraph | block_sep | WHITESPACE_S)+
+    (horizontal_sep | image | footnote | comment | table | quote | list_container | code_block | heading | details | paragraph | block_sep | WHITESPACE_S)+
 }

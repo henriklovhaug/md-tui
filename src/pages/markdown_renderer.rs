@@ -73,13 +73,6 @@ impl Widget for TextComponent {
             Clipping::None => self.height(),
         };
 
-        let meta_info = self
-            .meta_info()
-            .to_owned()
-            .first()
-            .cloned()
-            .unwrap_or_else(|| Word::new(String::new(), WordType::Normal));
-
         let area = Rect {
             height,
             y: area.y.saturating_add(y),
@@ -89,7 +82,6 @@ impl Widget for TextComponent {
         match kind {
             TextNode::Paragraph => render_paragraph(area, buf, self, clips),
             TextNode::Heading => render_heading(area, buf, self),
-            TextNode::Task => render_task(area, buf, self, clips, &meta_info),
             TextNode::List => render_list(area, buf, self, clips),
             TextNode::CodeBlock => render_code_block(area, buf, self, clips),
             TextNode::Table(widths, heights) => {
@@ -617,70 +609,6 @@ fn render_table(
     };
 
     Paragraph::new(lines).render(area, buf);
-}
-
-fn render_task(
-    area: Rect,
-    buf: &mut Buffer,
-    component: TextComponent,
-    clip: Clipping,
-    meta_info: &Word,
-) {
-    const CHECKBOX: &str = "✅ ";
-    const UNCHECKED: &str = "❌ ";
-
-    let checkbox = if meta_info.content() == "- [ ] " {
-        UNCHECKED
-    } else {
-        CHECKBOX
-    };
-
-    let paragraph = Paragraph::new(checkbox);
-
-    paragraph.render(area, buf);
-
-    let area = Rect {
-        x: area.x + 4,
-        width: area.width - 4,
-        ..area
-    };
-
-    let top = component
-        .scroll_offset()
-        .saturating_sub(component.y_offset());
-
-    let mut content = component.content_owned();
-
-    let content = match clip {
-        Clipping::Both => {
-            content.drain(0..top as usize);
-            content.drain(area.height as usize..);
-            content
-        }
-        Clipping::Upper => {
-            let len = content.len();
-            let height = area.height;
-            let offset = len - height as usize;
-            let mut content = content;
-            content.drain(0..offset);
-            content
-        }
-        Clipping::Lower => {
-            let mut content = content;
-            content.drain(area.height as usize..);
-            content
-        }
-        Clipping::None => content,
-    };
-
-    let lines = content
-        .iter()
-        .map(|c| Line::from(c.iter().map(style_word).collect::<Vec<_>>()))
-        .collect::<Vec<_>>();
-
-    let paragraph = Paragraph::new(lines);
-
-    paragraph.render(area, buf);
 }
 
 fn render_horizontal_separator(area: Rect, buf: &mut Buffer) {
