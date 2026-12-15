@@ -15,7 +15,7 @@ use ratatui::style::Color;
 use crate::nodes::{
     image::ImageComponent,
     root::{Component, ComponentRoot},
-    textcomponent::{TextComponent, TextNode},
+    textcomponent::{BULLET, TASK_DONE, TASK_OPEN, TextComponent, TextNode},
     word::{MetaData, Word, WordType},
 };
 
@@ -242,33 +242,6 @@ fn parse_component(parse_node: ParseNode, width: u16) -> Component {
             }
         }
 
-        MdParseEnum::Task => {
-            let leaf_nodes = get_leaf_nodes(parse_node);
-            let mut words = Vec::new();
-            for node in leaf_nodes {
-                let word_type = WordType::from(node.kind());
-
-                let mut content: String = node
-                    .content()
-                    .chars()
-                    .dedup_by(|x, y| *x == ' ' && *y == ' ')
-                    .collect();
-
-                if matches!(node.kind(), MdParseEnum::WikiLink | MdParseEnum::InlineLink) {
-                    let comp = Word::new(content.clone(), WordType::LinkData);
-                    words.push(comp);
-                }
-
-                if content.starts_with(' ') && !is_critic_content(node.kind()) {
-                    content.remove(0);
-                    let comp = Word::new(" ".to_owned(), word_type);
-                    words.push(comp);
-                }
-                words.push(Word::new(content, word_type).at_line(node.source_lines().start));
-            }
-            Component::TextComponent(TextComponent::new(TextNode::Task, words))
-        }
-
         MdParseEnum::Quote => {
             let leaf_nodes = get_leaf_nodes(parse_node);
             let mut words = Vec::new();
@@ -404,7 +377,19 @@ fn parse_component(parse_node: ParseNode, width: u16) -> Component {
                 let kind = child.kind();
                 let leaf_nodes = get_leaf_nodes(child);
                 let mut inner_words = Vec::new();
+                let mut unordered_marker = BULLET;
                 for node in leaf_nodes {
+                    match node.kind() {
+                        MdParseEnum::TaskOpen => {
+                            unordered_marker = TASK_OPEN;
+                            continue;
+                        }
+                        MdParseEnum::TaskClosed => {
+                            unordered_marker = TASK_DONE;
+                            continue;
+                        }
+                        _ => (),
+                    }
                     let word_type = WordType::from(node.kind());
 
                     let mut content = match node.kind() {
@@ -437,7 +422,7 @@ fn parse_component(parse_node: ParseNode, width: u16) -> Component {
                         "X".to_owned(),
                         WordType::MetaInfo(MetaData::UList),
                     ));
-                    let list_symbol = Word::new("• ".to_owned(), WordType::ListMarker);
+                    let list_symbol = Word::new(unordered_marker.to_owned(), WordType::ListMarker);
                     inner_words.insert(1, list_symbol);
                 } else if kind == MdParseEnum::OrderedList {
                     inner_words.push(Word::new(
@@ -749,7 +734,6 @@ pub enum MdParseEnum {
     Table,
     TableCell,
     TableSeparator,
-    Task,
     TaskClosed,
     TaskOpen,
     Tip,
@@ -803,7 +787,6 @@ impl From<Rule> for MdParseEnum {
             Rule::code_block | Rule::indented_code_block => Self::CodeBlock,
             Rule::table => Self::Table,
             Rule::quote => Self::Quote,
-            Rule::task => Self::Task,
             Rule::block_sep => Self::BlockSeparator,
             Rule::horizontal_sep => Self::HorizontalSeparator,
             Rule::link_data | Rule::wiki_link_data => Self::LinkData,
@@ -826,7 +809,7 @@ impl From<Rule> for MdParseEnum {
             | Rule::latex
             | Rule::comment
             | Rule::txt
-            | Rule::task_prefix
+            | Rule::task_marker
             | Rule::quote_prefix
             | Rule::code_block_prefix
             | Rule::table_prefix
@@ -1612,6 +1595,60 @@ Last.
                 .map(|line| line.matches("moon").count())
                 .sum::<usize>(),
             40
+        );
+    }
+
+    // Max width + as lines helper.
+    fn list_lines(md: &str, width: u16) -> Vec<String> {
+        parse_markdown(None, md, width)
+            .components()
+            .into_iter()
+            .filter(|component| component.kind() == TextNode::List)
+            .flat_map(TextComponent::content_as_lines)
+            .collect()
+    }
+
+    #[test]
+    fn task_items_render_checkboxes_at_any_depth() {
+        let md = "- plain\n  - [x] nested done\n  - [ ] nested open\n    - [X] deeper\n- [ ] after plain\n";
+        assert_eq!(
+            list_lines(md, 80),
+            [
+                "• plain",
+                "  ✅ nested done",
+                "  ❌ nested open",
+                "    ✅ deeper",
+                "❌ after plain",
+            ]
+        );
+    }
+
+    #[test]
+    fn task_and_plain_items_share_one_list() {
+        let md = "- [ ] task\n  - child\n- plain\n";
+        let kinds = component_kinds(md);
+        assert_eq!(
+            kinds.iter().filter(|kind| **kind == TextNode::List).count(),
+            1
+        );
+        assert_eq!(list_lines(md, 80), ["❌ task", "  • child", "• plain"]);
+    }
+
+    #[test]
+    fn wrapped_task_item_aligns_continuation_with_text() {
+        let md = "- [ ] alpha beta gamma delta\n  - [x] alpha beta gamma delta\n";
+        let lines: Vec<_> = list_lines(md, 17)
+            .iter()
+            .map(|line| line.trim_end().to_owned())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "❌ alpha beta",
+                "   gamma delta",
+                "  ✅ alpha beta",
+                "     gamma delta",
+            ]
         );
     }
 

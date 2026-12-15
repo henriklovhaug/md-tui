@@ -21,7 +21,6 @@ pub enum TextNode {
     Paragraph,
     LineBreak,
     Heading,
-    Task,
     List,
     Footnote,
     /// (`widths_by_column`, `heights_by_row`)
@@ -160,7 +159,7 @@ impl TextComponent {
             return;
         }
         self.row_lines = match &self.kind {
-            TextNode::Paragraph | TextNode::Quote | TextNode::Task | TextNode::List => {
+            TextNode::Paragraph | TextNode::Quote | TextNode::List => {
                 rows_by_words(&self.content, &lines)
             }
             TextNode::Table(_, row_heights) if !row_heights.is_empty() => {
@@ -565,7 +564,7 @@ impl TextComponent {
             TextNode::CodeBlock => {
                 transform_codeblock(self);
             }
-            TextNode::Paragraph | TextNode::Task | TextNode::Quote => {
+            TextNode::Paragraph | TextNode::Quote => {
                 transform_paragraph(self, width);
             }
             TextNode::LineBreak | TextNode::Heading | TextNode::DetailsSummary { .. } => {
@@ -761,7 +760,6 @@ fn split_by_width(text: &str, max_width: usize) -> (String, String) {
 fn transform_paragraph(component: &mut TextComponent, width: u16) {
     let width = match component.kind {
         TextNode::Paragraph => width as usize - 1,
-        TextNode::Task => width as usize - 4,
         TextNode::Quote => width as usize - 2,
         _ => unreachable!(),
     };
@@ -886,6 +884,14 @@ fn transform_codeblock(component: &mut TextComponent) {
     ));
 }
 
+pub(crate) const BULLET: &str = "• ";
+pub(crate) const TASK_OPEN: &str = "❌ ";
+pub(crate) const TASK_DONE: &str = "✅ ";
+
+fn is_unordered_marker(content: &str) -> bool {
+    matches!(content, BULLET | TASK_OPEN | TASK_DONE)
+}
+
 fn transform_list(component: &mut TextComponent, width: u16) {
     // The counter can grow while rendering (9. to 10., etc.). Reserve the
     // largest possible alignment increase before wrapping, so the list only
@@ -990,7 +996,8 @@ fn transform_list_with_width(component: &mut TextComponent, width: u16) {
 
                         extra_indent = 1; // Ordered list is longer than unordered and needs extra space
                     } else {
-                        extra_indent = 0;
+                        // Continuation lines align with the text after the marker
+                        extra_indent = display_width(word.content()).saturating_sub(2);
                     }
                     tmp = display_width(meta.content());
                     tmp
@@ -1064,7 +1071,7 @@ fn transform_list_with_width(component: &mut TextComponent, width: u16) {
             unordered_list_skip = false;
         }
 
-        if line[1].content() == "• " || unordered_list_skip {
+        if is_unordered_marker(line[1].content()) || unordered_list_skip {
             unordered_list_skip = true;
             continue;
         }
