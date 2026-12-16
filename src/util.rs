@@ -130,6 +130,9 @@ impl<'a> From<&'a str> for LinkType<'a> {
         if s.starts_with('#') {
             return Self::Internal(s);
         }
+        if s.contains("://") {
+            return Self::External(s);
+        }
         if s.ends_with("md") || !s.contains('.') {
             return Self::MarkdownFile(s);
         }
