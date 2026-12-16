@@ -96,8 +96,8 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
     )
     .unwrap();
 
-    app.set_width(terminal.size()?.width - 1);
-    let mut markdown = parse_markdown(None, EMPTY_FILE, app.width() - 2);
+    app.set_width(terminal.size()?.width.saturating_sub(1));
+    let mut markdown = parse_markdown(None, EMPTY_FILE, app.width().saturating_sub(2));
 
     let potential_input = io::stdin();
     let mut stdin_buf = String::new();
@@ -107,7 +107,7 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
         if let Ok(file) = read_to_string(arg) {
             let path = std::path::Path::new(arg);
             let _ = watcher.watch(path, notify::RecursiveMode::NonRecursive);
-            markdown = parse_markdown(Some(arg), &file, app.width() - 2);
+            markdown = parse_markdown(Some(arg), &file, app.width().saturating_sub(2));
             app.mode = Mode::View;
         } else {
             app.message_box
@@ -116,7 +116,7 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
         }
     } else if !potential_input.is_terminal() {
         let _ = potential_input.lock().read_to_string(&mut stdin_buf);
-        markdown = parse_markdown(None, &stdin_buf, app.width() - 2);
+        markdown = parse_markdown(None, &stdin_buf, app.width().saturating_sub(2));
         app.mode = Mode::View;
     }
 
@@ -139,13 +139,17 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
             let event = event.unwrap();
 
             if let notify::EventKind::Modify(_) = event.kind {
-                // Watches are never removed, so a Modify event can arrive after
-                // returning to the file tree (markdown.clear() drops file_name).
-                if let Some(name) = markdown.file_name().map(str::to_owned)
+                // Watches are never removed, so a Modify event can arrive for any file
+                // ever opened; only reload when it targets the file being viewed.
+                if event_targets_file(&event.paths, markdown.file_name())
+                    && let Some(name) = markdown.file_name().map(str::to_owned)
                     && let Ok(file) = read_to_string(&name)
                 {
-                    markdown = parse_markdown(Some(&name), &file, app.width() - 2);
-                    app.mode = Mode::View;
+                    markdown = parse_markdown(Some(&name), &file, app.width().saturating_sub(2));
+                    // Clear stale selections; the reloaded document has none.
+                    app.selected = false;
+                    app.details_selected = false;
+                    app.annotation_selected = false;
                     app.vertical_scroll = cmp::min(
                         app.vertical_scroll,
                         markdown.height().saturating_sub(height / 2),
@@ -236,12 +240,7 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
                 }
             } else if app.boxes == Boxes::LinkPreview {
                 let (link_height, link_width) = app.link_box.dimensions();
-                let link_area = Rect {
-                    x: height / 2,
-                    y: height / 2,
-                    width: link_width,
-                    height: link_height,
-                };
+                let link_area = centered_rect(f.area(), link_width, link_height);
 
                 f.render_widget(Clear, link_area);
                 f.render_widget(app.link_box.clone(), link_area);
@@ -317,7 +316,8 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
                         .unwrap_or_else(|| stdin_buf.clone());
                     let name = markdown.file_name().map(str::to_owned);
                     if app.mode == Mode::View {
-                        markdown = parse_markdown(name.as_deref(), &text, app.width() - 2);
+                        markdown =
+                            parse_markdown(name.as_deref(), &text, app.width().saturating_sub(2));
                         keep_placement(&mut app, &markdown, height);
                         app.selected = false;
                         app.details_selected = false;
@@ -589,7 +589,7 @@ fn render_file_tree(
     let header_height = u16::from(show_header);
     let area = Rect {
         x,
-        width: app.width() - 3,
+        width: app.width().saturating_sub(3),
         y: header_height,
         height: size.height.saturating_sub(header_height),
     };
@@ -643,6 +643,28 @@ fn help_background_area(document_area: Rect, screen_height: u16, expanded: bool)
     }
 }
 
+/// A rectangle of `width`/`height` centered in `container`; saturates so an
+/// oversized widget clamps to the container's origin instead of panicking.
+fn centered_rect(container: Rect, width: u16, height: u16) -> Rect {
+    Rect {
+        x: container.x + (container.width / 2).saturating_sub(width / 2),
+        y: container.y + (container.height / 2).saturating_sub(height / 2),
+        width,
+        height,
+    }
+}
+
+/// True when a filesystem event includes the currently open file; watches are
+/// never removed, so events arrive for every file ever opened.
+fn event_targets_file(paths: &[std::path::PathBuf], open_file: Option<&str>) -> bool {
+    let Some(open_file) = open_file else {
+        return false;
+    };
+    paths
+        .iter()
+        .any(|path| path == std::path::Path::new(open_file))
+}
+
 fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
     let size = f.area();
 
@@ -661,7 +683,7 @@ fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
 
     let header_height = u16::from(GENERAL_CONFIG.document_header && markdown.file_name().is_some());
     let area = Rect {
-        width: cmp::min(app.width() - 3, size.width - 1),
+        width: cmp::min(app.width().saturating_sub(3), size.width.saturating_sub(1)),
         height: GENERAL_CONFIG.document_height(size.height, markdown.file_name().is_some()),
         x,
         y: header_height,
@@ -765,14 +787,14 @@ fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
             x: x + 2,
             y: size.height.saturating_sub(MARKDOWN_HELP_ROWS + 2),
             height: cmp::min(MARKDOWN_HELP_ROWS, size.height),
-            width: app.width() - 5,
+            width: app.width().saturating_sub(5),
         }
     } else {
         Rect {
             x: x + 2,
             y: size.height.saturating_sub(3),
             height: cmp::min(3, size.height),
-            width: app.width() - 5,
+            width: app.width().saturating_sub(5),
         }
     };
 
@@ -821,22 +843,43 @@ fn open_editor(f: &mut Frame, app: &mut App, file_name: Option<&str>, source_lin
         return;
     };
 
+    // EDITOR may carry arguments (e.g. "code -w").
+    let mut parts = editor.split_whitespace();
+    let Some(program) = parts.next() else {
+        app.message_box
+            .set_message("EDITOR is set but empty".to_owned());
+        app.boxes = Boxes::Error;
+        return;
+    };
+
     disable_raw_mode().unwrap();
     execute!(io::stdout(), LeaveAlternateScreen).unwrap();
     execute!(io::stdout(), cursor::Show).unwrap();
 
-    let _ = std::process::Command::new(editor)
+    // Report spawn failures via the error box instead of panicking.
+    match std::process::Command::new(program)
+        .args(parts)
         .arg(format!("+{source_line}"))
         .arg(file_name)
         .spawn()
-        .expect("Failed to open editor")
-        .wait();
+    {
+        Ok(mut child) => {
+            let _ = child.wait();
+        }
+        Err(err) => {
+            app.message_box
+                .set_message(format!("Failed to open editor: {err}"));
+            app.boxes = Boxes::Error;
+        }
+    }
 
     enable_raw_mode().expect("Failed to enable raw mode");
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen).unwrap();
 
-    app.boxes = Boxes::None;
+    if app.boxes != Boxes::Error {
+        app.boxes = Boxes::None;
+    }
     f.render_widget(Clear, f.area());
 }
 
@@ -1057,7 +1100,10 @@ mod tests {
                 assert!(output.contains(&format!("./f{index:02}.md")), "{output}");
             }
             assert!(output.contains("1/"), "{output}");
-            assert!(output.contains("? - Help"), "{output}");
+            // The collapsed help hint is only drawn when the help menu is enabled.
+            if GENERAL_CONFIG.help_menu {
+                assert!(output.contains("? - Help"), "{output}");
+            }
         }
     }
 
@@ -1079,6 +1125,36 @@ mod tests {
             assert_eq!(buffer[(6, row)].symbol(), " ");
             assert_eq!(buffer[(7, row)].symbol(), "│");
         }
+    }
+
+    #[test]
+    fn centered_rect_centers_within_its_container() {
+        let screen = Rect::new(0, 0, 100, 30);
+        let area = centered_rect(screen, 50, 10);
+        assert_eq!(area, Rect::new(25, 10, 50, 10));
+
+        let offset = Rect::new(10, 5, 100, 30);
+        assert_eq!(centered_rect(offset, 20, 4), Rect::new(50, 18, 20, 4));
+    }
+
+    #[test]
+    fn centered_rect_does_not_panic_when_widget_is_larger_than_container() {
+        let screen = Rect::new(0, 0, 10, 5);
+        // Oversized widget clamps to the container's origin.
+        let area = centered_rect(screen, 100, 100);
+        assert_eq!(area.x, 0);
+        assert_eq!(area.y, 0);
+    }
+
+    #[test]
+    fn event_targets_file_matches_only_the_open_file() {
+        use std::path::PathBuf;
+
+        let paths = vec![PathBuf::from("docs/readme.md")];
+        assert!(event_targets_file(&paths, Some("docs/readme.md")));
+        assert!(!event_targets_file(&paths, Some("docs/other.md")));
+        assert!(!event_targets_file(&paths, None));
+        assert!(!event_targets_file(&[], Some("docs/readme.md")));
     }
 
     #[test]

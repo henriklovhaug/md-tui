@@ -34,7 +34,10 @@ impl SearchBox {
 
     pub fn delete(&mut self) {
         if self.cursor > 0 {
-            self.text.remove(self.cursor - 1);
+            // `String::remove` needs a byte index, not a character count.
+            if let Some((byte_idx, _)) = self.text.char_indices().nth(self.cursor - 1) {
+                self.text.remove(byte_idx);
+            }
             self.cursor -= 1;
         }
     }

@@ -222,6 +222,9 @@ impl FileTree {
     }
 
     pub fn next(&mut self, height: u16) {
+        if self.files.is_empty() {
+            return;
+        }
         let i = match self.list_state.selected() {
             Some(i) => {
                 if i >= self.files.len() - 2 {
@@ -237,6 +240,9 @@ impl FileTree {
     }
 
     pub fn previous(&mut self, height: u16) {
+        if self.files.is_empty() {
+            return;
+        }
         let i = match self.list_state.selected() {
             Some(i) => {
                 if i == 0 {
@@ -289,6 +295,9 @@ impl FileTree {
     }
 
     pub fn last(&mut self, height: u16) {
+        if self.files.is_empty() {
+            return;
+        }
         let partition = self.partition(height);
         let i = self.files.len() - 2;
         self.list_state.select(Some(i));
