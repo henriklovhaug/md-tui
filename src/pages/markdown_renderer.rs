@@ -335,7 +335,7 @@ fn render_quote(area: Rect, buf: &mut Buffer, component: TextComponent, clip: Cl
 
     let area = Rect {
         x: area.x + 1,
-        width: cmp::min(area.width, GENERAL_CONFIG.width) - 1,
+        width: cmp::min(area.width, GENERAL_CONFIG.width).saturating_sub(1),
         ..area
     };
 
@@ -559,7 +559,7 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: TextComponent, cli
     } else {
         Rect {
             x: area.x + 1,
-            width: area.width - 1,
+            width: area.width.saturating_sub(1),
             ..area
         }
     };

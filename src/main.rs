@@ -96,8 +96,8 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
     )
     .unwrap();
 
-    app.set_width(terminal.size()?.width - 1);
-    let mut markdown = parse_markdown(None, EMPTY_FILE, app.width() - 2);
+    app.set_width(terminal.size()?.width.saturating_sub(1));
+    let mut markdown = parse_markdown(None, EMPTY_FILE, app.width().saturating_sub(2));
 
     let potential_input = io::stdin();
     let mut stdin_buf = String::new();
@@ -107,7 +107,7 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
         if let Ok(file) = read_to_string(arg) {
             let path = std::path::Path::new(arg);
             let _ = watcher.watch(path, notify::RecursiveMode::NonRecursive);
-            markdown = parse_markdown(Some(arg), &file, app.width() - 2);
+            markdown = parse_markdown(Some(arg), &file, app.width().saturating_sub(2));
             app.mode = Mode::View;
         } else {
             app.message_box
@@ -116,7 +116,7 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
         }
     } else if !potential_input.is_terminal() {
         let _ = potential_input.lock().read_to_string(&mut stdin_buf);
-        markdown = parse_markdown(None, &stdin_buf, app.width() - 2);
+        markdown = parse_markdown(None, &stdin_buf, app.width().saturating_sub(2));
         app.mode = Mode::View;
     }
 
@@ -317,7 +317,8 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
                         .unwrap_or_else(|| stdin_buf.clone());
                     let name = markdown.file_name().map(str::to_owned);
                     if app.mode == Mode::View {
-                        markdown = parse_markdown(name.as_deref(), &text, app.width() - 2);
+                        markdown =
+                            parse_markdown(name.as_deref(), &text, app.width().saturating_sub(2));
                         keep_placement(&mut app, &markdown, height);
                         app.selected = false;
                         app.details_selected = false;
@@ -589,7 +590,7 @@ fn render_file_tree(
     let header_height = u16::from(show_header);
     let area = Rect {
         x,
-        width: app.width() - 3,
+        width: app.width().saturating_sub(3),
         y: header_height,
         height: size.height.saturating_sub(header_height),
     };
@@ -661,7 +662,7 @@ fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
 
     let header_height = u16::from(GENERAL_CONFIG.document_header && markdown.file_name().is_some());
     let area = Rect {
-        width: cmp::min(app.width() - 3, size.width - 1),
+        width: cmp::min(app.width().saturating_sub(3), size.width.saturating_sub(1)),
         height: GENERAL_CONFIG.document_height(size.height, markdown.file_name().is_some()),
         x,
         y: header_height,
@@ -765,14 +766,14 @@ fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
             x: x + 2,
             y: size.height.saturating_sub(MARKDOWN_HELP_ROWS + 2),
             height: cmp::min(MARKDOWN_HELP_ROWS, size.height),
-            width: app.width() - 5,
+            width: app.width().saturating_sub(5),
         }
     } else {
         Rect {
             x: x + 2,
             y: size.height.saturating_sub(3),
             height: cmp::min(3, size.height),
-            width: app.width() - 5,
+            width: app.width().saturating_sub(5),
         }
     };
 

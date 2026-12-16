@@ -172,7 +172,8 @@ pub fn keyboard_mode_file_tree(
                     return KeyBoardAction::Continue;
                 };
 
-                *markdown = parse_markdown(Some(file.path_str()), &text, app.width() - 2);
+                *markdown =
+                    parse_markdown(Some(file.path_str()), &text, app.width().saturating_sub(2));
                 let _ = watcher.watch(file.path(), notify::RecursiveMode::NonRecursive);
                 app.mode = Mode::View;
                 app.select_index = 0;
@@ -197,7 +198,7 @@ pub fn keyboard_mode_file_tree(
                         app.boxes = Boxes::Error;
                         return KeyBoardAction::Continue;
                     };
-                    *markdown = parse_markdown(Some(&e), &text, app.width() - 2);
+                    *markdown = parse_markdown(Some(&e), &text, app.width().saturating_sub(2));
                     let path = std::path::Path::new(&e);
                     let _ = watcher.watch(path, notify::RecursiveMode::NonRecursive);
                     app.reset();
@@ -547,8 +548,9 @@ fn keyboard_mode_view(
 
             Action::Search => {
                 app.search_box.clear();
-                app.search_box.set_position(2, height - 3);
-                app.search_box.set_width(GENERAL_CONFIG.width - 3);
+                app.search_box.set_position(2, height.saturating_sub(3));
+                app.search_box
+                    .set_width(GENERAL_CONFIG.width.saturating_sub(3));
                 app.boxes = Boxes::Search;
                 app.help_box.close();
             }
@@ -663,11 +665,9 @@ fn keyboard_mode_view(
                         let _ = open::that(url);
                     }
                     LinkType::MarkdownFile(url) => {
-                        // Remove the first character, which is a '/'
-                        let url = if let Some(url) = url.strip_prefix('/') {
-                            url
-                        } else {
-                            url
+                        let (path_part, heading) = match url.split_once('#') {
+                            Some((path, heading)) => (path, Some(heading.to_lowercase())),
+                            None => (url, None),
                         };
 
                         let (url, heading) = if let Some((url, heading)) = url.split_once('#') {
@@ -698,7 +698,8 @@ fn keyboard_mode_view(
 
                         let path = std::path::Path::new(&url);
                         let _ = watcher.watch(path, notify::RecursiveMode::NonRecursive);
-                        *markdown = parse_markdown(Some(&url), &text, app.width() - 2);
+                        *markdown =
+                            parse_markdown(Some(&url), &text, app.width().saturating_sub(2));
                         let index = if let Some(heading) = heading {
                             if let Ok(index) = markdown.heading_offset(&format!("#{heading}")) {
                                 cmp::min(index, markdown.height().saturating_sub(height / 2))
@@ -731,7 +732,7 @@ fn keyboard_mode_view(
                         app.boxes = Boxes::Error;
                         return KeyBoardAction::Continue;
                     };
-                    *markdown = parse_markdown(Some(&e), &text, app.width() - 2);
+                    *markdown = parse_markdown(Some(&e), &text, app.width().saturating_sub(2));
                     let path = std::path::Path::new(&e);
                     let _ = watcher.watch(path, notify::RecursiveMode::NonRecursive);
                     app.reset();

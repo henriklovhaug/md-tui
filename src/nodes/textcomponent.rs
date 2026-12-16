@@ -758,9 +758,10 @@ fn split_by_width(text: &str, max_width: usize) -> (String, String) {
 }
 
 fn transform_paragraph(component: &mut TextComponent, width: u16) {
+    // Clamp to at least 1 so `word_wrapping` always makes progress at any width.
     let width = match component.kind {
-        TextNode::Paragraph => width as usize - 1,
-        TextNode::Quote => width as usize - 2,
+        TextNode::Paragraph => (width as usize).saturating_sub(1).max(1),
+        TextNode::Quote => (width as usize).saturating_sub(2).max(1),
         _ => unreachable!(),
     };
 
