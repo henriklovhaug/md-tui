@@ -539,7 +539,14 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: TextComponent, cli
         Clipping::None => (),
     }
 
-    let block = Block::default().style(Style::default().bg(color_config().code_block_bg_color));
+    // A focused (selected) code block gets the link-selection highlight on the
+    // whole block. Words keep their syntax colors because `Cell::set_style`
+    // patches: the fg-only syntax spans never override the block background.
+    let mut block_style = Style::default().bg(color_config().code_block_bg_color);
+    if component.is_focused() {
+        block_style = block_style.patch(selected_style());
+    }
+    let block = Block::default().style(block_style);
 
     let area = Rect {
         width: max_width,

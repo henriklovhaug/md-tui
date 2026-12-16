@@ -9,7 +9,7 @@ use ratatui::{
 use crate::util::{Mode, colors::color_config, keys::KEY_CONFIG};
 
 /// Lines in the expanded document help: the header and one per key.
-pub const MARKDOWN_HELP_ROWS: u16 = 20;
+pub const MARKDOWN_HELP_ROWS: u16 = 22;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HelpBox {
@@ -171,6 +171,14 @@ fn render_markdown_help(expandend: bool, area: Rect, buf: &mut Buffer) {
         Row::new(vec![
             format!("{}", KEY_CONFIG.select_annotation),
             "Select annotations".to_string(),
+        ]),
+        Row::new(vec![
+            format!("{}", KEY_CONFIG.select_code),
+            "Select code blocks".to_string(),
+        ]),
+        Row::new(vec![
+            format!("{}", KEY_CONFIG.copy),
+            "Copy selection or code".to_string(),
         ]),
         Row::new(vec![
             format!("{}", KEY_CONFIG.headings),

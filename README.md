@@ -27,6 +27,7 @@ files. It focuses on keyboard navigation and functional link navigation.
 - Internal and external links
 - File tree for browsing Markdown files
 - Search and link selection modes
+- Copy links, annotations, and code to the system clipboard
 - Optional image rendering, depending on terminal support
 
 ## Installation
@@ -71,7 +72,9 @@ for configuration options.
 | `n` or `N`       | Jump to next or previous search result                            |
 | `s` or `S`       | Enter select link mode. Different selection strategy              |
 | `D`              | Enter select details mode. Cycle through `<details>` blocks       |
+| `x`              | Enter select code mode. Cycle through code blocks                 |
 | `K`              | Hover. Preview link targets without following them                |
+| `y`              | Copy selected link, annotation, or code at the cursor             |
 | `<Enter>`        | Select. Open link, search, or toggle fold on selected `<details>` |
 | `Esc`            | Go back to _normal_ mode                                          |
 | `t`              | Go back to files                                                  |
@@ -150,10 +153,14 @@ select_link_alt = 'S'
 select_details = 'D'
 # Select CriticMarkup annotations. Press <Enter> to read the selected comment.
 select_annotation = 'c'
+# Select code blocks. Press <Enter> to copy the selected block.
+select_code = 'x'
 headings = 'H' # open the document heading navigator
 theme = 'T' # open the theme chooser
 edit = 'e'
 hover = 'K'
+# Copy the selected link, annotation, or code at the cursor to the clipboard.
+copy = 'y'
 back = 'b'
 file_tree = 't'
 sort = 'o'

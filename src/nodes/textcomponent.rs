@@ -347,6 +347,18 @@ impl TextComponent {
         self.focused = false;
     }
 
+    /// Mark a `CodeBlock` component as focused. Like `visually_select_summary`,
+    /// no inner word changes kind — the renderer reads `is_focused()` to apply
+    /// selection styling to the whole block.
+    pub fn visually_select_code_block(&mut self) {
+        self.focused = true;
+    }
+
+    /// Clear focus on a `CodeBlock` component.
+    pub fn deselect_code_block(&mut self) {
+        self.focused = false;
+    }
+
     pub fn visually_select(&mut self, index: usize) -> Result<(), String> {
         self.focused = true;
         self.focused_index = index;

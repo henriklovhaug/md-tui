@@ -15,12 +15,14 @@ pub enum Action {
     SelectLinkAlt,
     SelectDetails,
     SelectAnnotation,
+    SelectCode,
     Headings,
     Theme,
     SearchNext,
     SearchPrevious,
     Edit,
     Hover,
+    Copy,
     Enter,
     Escape,
     ToTop,
@@ -47,10 +49,12 @@ pub struct KeyConfig {
     pub select_link_alt: char,
     pub select_details: char,
     pub select_annotation: char,
+    pub select_code: char,
     pub headings: char,
     pub theme: char,
     pub edit: char,
     pub hover: char,
+    pub copy: char,
     pub top: char,
     pub bottom: char,
     pub back: char,
@@ -106,6 +110,10 @@ pub fn key_to_action(key: KeyCode) -> Action {
                 return Action::SelectAnnotation;
             }
 
+            if c == KEY_CONFIG.select_code {
+                return Action::SelectCode;
+            }
+
             if c == KEY_CONFIG.headings {
                 return Action::Headings;
             }
@@ -127,6 +135,10 @@ pub fn key_to_action(key: KeyCode) -> Action {
 
             if c == KEY_CONFIG.hover {
                 return Action::Hover;
+            }
+
+            if c == KEY_CONFIG.copy {
+                return Action::Copy;
             }
 
             if c == KEY_CONFIG.top {
@@ -182,12 +194,14 @@ pub static KEY_CONFIG: LazyLock<KeyConfig> = LazyLock::new(|| {
         select_link_alt: settings.get::<char>("select_link_alt").unwrap_or('S'),
         select_details: settings.get::<char>("select_details").unwrap_or('D'),
         select_annotation: settings.get::<char>("select_annotation").unwrap_or('c'),
+        select_code: settings.get::<char>("select_code").unwrap_or('x'),
         headings: settings.get::<char>("headings").unwrap_or('H'),
         theme: settings.get::<char>("theme").unwrap_or('T'),
         search_next: settings.get::<char>("search_next").unwrap_or('n'),
         search_previous: settings.get::<char>("search_previous").unwrap_or('N'),
         edit: settings.get::<char>("edit").unwrap_or('e'),
         hover: settings.get::<char>("hover").unwrap_or('K'),
+        copy: settings.get::<char>("copy").unwrap_or('y'),
         top: settings.get::<char>("top").unwrap_or('g'),
         bottom: settings.get::<char>("bottom").unwrap_or('G'),
         back: settings.get::<char>("back").unwrap_or('b'),
