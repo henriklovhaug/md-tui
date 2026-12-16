@@ -1,5 +1,6 @@
-use std::{collections::VecDeque, sync::mpsc::Sender};
+use std::{collections::VecDeque, path::Path, sync::mpsc::Sender};
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use itertools::Itertools;
 use strsim::damerau_levenshtein;
 
@@ -9,37 +10,66 @@ use crate::{
     util::general::GENERAL_CONFIG,
 };
 
-fn add_to_gitingore(path: &str, ignored_files: &mut Vec<String>) {
-    let gitignore = std::fs::read_to_string(path);
-    if let Ok(gitignore) = gitignore {
-        for line in gitignore.lines() {
-            if line.starts_with('#') || line.is_empty() {
-                continue;
-            }
-            ignored_files.push(line.to_string());
+/// Gitignore matcher backed by the `ignore` crate, giving real gitignore glob
+/// semantics (anchoring, `**`, character classes, negation) instead of the old
+/// fuzzy substring match.
+struct GitignoreMatcher {
+    builder: GitignoreBuilder,
+    gitignore: Gitignore,
+    enabled: bool,
+}
+
+impl GitignoreMatcher {
+    fn new(root: &Path, enabled: bool) -> Self {
+        let mut builder = GitignoreBuilder::new(root);
+        let mut gitignore = Gitignore::empty();
+        if enabled {
+            let _ = builder.add(root.join(".gitignore"));
+            gitignore = Self::build(&builder);
         }
+        Self {
+            builder,
+            gitignore,
+            enabled,
+        }
+    }
+
+    fn build(builder: &GitignoreBuilder) -> Gitignore {
+        builder.build().unwrap_or_else(|_| Gitignore::empty())
+    }
+
+    /// Fold a nested `.gitignore` discovered during traversal into the matcher.
+    fn add_file(&mut self, path: &Path) {
+        if !self.enabled {
+            return;
+        }
+        let _ = self.builder.add(path);
+        self.gitignore = Self::build(&self.builder);
+    }
+
+    /// Whether `path` (as a file or directory) is ignored by the rules.
+    fn is_ignore(&self, path: &Path, is_dir: bool) -> bool {
+        self.enabled && self.gitignore.matched(path, is_dir).is_ignore()
     }
 }
 
-pub fn find_md_files_channel(tx: Sender<Option<MdFile>>) {
-    let mut ignored_files = Vec::new();
-
-    if GENERAL_CONFIG.gitignore {
-        add_to_gitingore(".gitignore", &mut ignored_files);
-    }
-
+/// Walk the tree rooted at `root`, calling `visit` for every markdown file
+/// found. `visit` returns `false` to stop the walk early. Gitignored files and
+/// directories are skipped (when `enabled`), and symlink cycles are avoided.
+fn walk_markdown_files(root: &Path, enabled: bool, mut visit: impl FnMut(&Path) -> bool) {
+    let mut matcher = GitignoreMatcher::new(root, enabled);
     let mut stack = VecDeque::new();
     // Guards against symlink cycles.
     let mut visited = std::collections::HashSet::new();
 
-    let root = std::path::PathBuf::from(".");
+    let root = root.to_path_buf();
     if let Ok(canonical) = root.canonicalize() {
         visited.insert(canonical);
     }
     stack.push_back(root);
 
-    while let Some(path) = stack.pop_front() {
-        for entry in if let Ok(entries) = std::fs::read_dir(&path) {
+    while let Some(dir) = stack.pop_front() {
+        let entries = if let Ok(entries) = std::fs::read_dir(&dir) {
             entries
                 .into_iter()
                 .sorted_unstable_by(|a, b| {
@@ -58,118 +88,77 @@ pub fn find_md_files_channel(tx: Sender<Option<MdFile>>) {
                 .collect::<Vec<_>>()
         } else {
             continue;
-        } {
-            let path = if let Ok(path) = entry {
-                path.path()
-            } else {
+        };
+
+        for entry in entries {
+            let Ok(entry) = entry else {
                 continue;
             };
+            let path = entry.path();
             if path.is_dir() {
-                // Only descend the first time we see a directory.
+                // Skip directories the gitignore rules exclude, and only descend
+                // into each directory once (cycle safety).
+                if matcher.is_ignore(&path, true) {
+                    continue;
+                }
                 if let Ok(canonical) = path.canonicalize()
                     && visited.insert(canonical)
                 {
                     stack.push_back(path);
                 }
             } else if path.extension().unwrap_or_default() == "md" {
-                let (path_str, path_name) =
-                    if let (Some(path_str), Some(path_name)) = (path.to_str(), path.file_name()) {
-                        (path_str, path_name.to_str().unwrap_or("UNKNOWN"))
-                    } else {
-                        continue;
-                    };
-                // Check if the file is in the ignored files list
-                if ignored_files
-                    .iter()
-                    .any(|ignored_file| !find(ignored_file, path_str, 0).is_empty())
-                {
+                if matcher.is_ignore(&path, false) {
                     continue;
                 }
-
-                if tx
-                    .send(Some(MdFile::new(
-                        path_str.to_string(),
-                        path_name.to_string(),
-                    )))
-                    .is_err()
-                {
-                    // Receiver is gone (app shut down); stop scanning instead of panicking.
+                if !visit(&path) {
                     return;
                 }
-            } else if let (Some(file_name), Some(path)) = (path.file_name(), path.to_str())
-                && GENERAL_CONFIG.gitignore
-                && file_name == ".gitignore"
+            } else if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == ".gitignore")
             {
-                add_to_gitingore(path, &mut ignored_files);
+                matcher.add_file(&path);
             }
         }
     }
+}
+
+pub fn find_md_files_channel(tx: Sender<Option<MdFile>>) {
+    walk_markdown_files(Path::new("."), GENERAL_CONFIG.gitignore, |path| {
+        let Some(path_str) = path.to_str() else {
+            return true;
+        };
+        let path_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("UNKNOWN");
+        // If the receiver is gone (the app shut down) stop scanning instead of
+        // panicking the worker thread.
+        tx.send(Some(MdFile::new(
+            path_str.to_string(),
+            path_name.to_string(),
+        )))
+        .is_ok()
+    });
 
     let _ = tx.send(None);
 }
 
 #[must_use]
 pub fn find_md_files() -> FileTree {
-    let mut ignored_files = Vec::new();
-
-    if GENERAL_CONFIG.gitignore {
-        add_to_gitingore(".gitignore", &mut ignored_files);
-    }
-
     let mut tree = FileTree::new();
-
-    let mut stack = VecDeque::new();
-    // Guards against symlink cycles.
-    let mut visited = std::collections::HashSet::new();
-
-    let root = std::path::PathBuf::from(".");
-    if let Ok(canonical) = root.canonicalize() {
-        visited.insert(canonical);
-    }
-    stack.push_back(root);
-
-    while let Some(path) = stack.pop_front() {
-        for entry in if let Ok(entries) = std::fs::read_dir(&path) {
-            entries
-        } else {
-            continue;
-        } {
-            let path = if let Ok(path) = entry {
-                path.path()
-            } else {
-                continue;
-            };
-            if path.is_dir() {
-                // Only descend into a directory the first time we see it.
-                if let Ok(canonical) = path.canonicalize()
-                    && visited.insert(canonical)
-                {
-                    stack.push_back(path);
-                }
-            } else if path.extension().unwrap_or_default() == "md" {
-                let (path_str, path_name) =
-                    if let (Some(path_str), Some(path_name)) = (path.to_str(), path.file_name()) {
-                        (path_str, path_name.to_str().unwrap_or("UNKNOWN"))
-                    } else {
-                        continue;
-                    };
-                // Check if the file is in the ignored files list
-                if ignored_files
-                    .iter()
-                    .any(|ignored_file| !find(ignored_file, path_str, 0).is_empty())
-                {
-                    continue;
-                }
-
-                tree.add_file(MdFile::new(path_str.to_string(), path_name.to_string()));
-            } else if let (Some(file_name), Some(path)) = (path.file_name(), path.to_str())
-                && GENERAL_CONFIG.gitignore
-                && file_name == ".gitignore"
-            {
-                add_to_gitingore(path, &mut ignored_files);
-            }
-        }
-    }
+    walk_markdown_files(Path::new("."), GENERAL_CONFIG.gitignore, |path| {
+        let Some(path_str) = path.to_str() else {
+            return true;
+        };
+        let path_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("UNKNOWN");
+        tree.add_file(MdFile::new(path_str.to_string(), path_name.to_string()));
+        true
+    });
     tree.sort_name();
     tree
 }
@@ -635,5 +624,101 @@ your markdown notes, or opening external links from someones README.
                 ]
             );
         }
+    }
+
+    // --- gitignore glob matching ------------------------------------------
+
+    fn unique_temp_dir(label: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("mdt-glob-{label}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    /// Builds a temporary directory tree, walks it with gitignore enabled, and
+    /// returns the sorted relative paths of the markdown files found.
+    fn collect_markdown_files(files: &[&str], gitignore: &str) -> Vec<String> {
+        let root = unique_temp_dir("tree");
+        std::fs::write(root.join(".gitignore"), gitignore).expect("write .gitignore");
+        for file in files {
+            let path = root.join(file);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create parent");
+            }
+            std::fs::write(path, "content").expect("write file");
+        }
+
+        let mut found = Vec::new();
+        walk_markdown_files(&root, true, |path| {
+            if let Ok(rel) = path.strip_prefix(&root) {
+                found.push(rel.to_string_lossy().into_owned());
+            }
+            true
+        });
+
+        let _ = std::fs::remove_dir_all(&root);
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn gitignore_skips_ignored_files_and_directories() {
+        let found = collect_markdown_files(
+            &[
+                "keep.md",
+                "secret.md",
+                "root.md",
+                "sub/inside.md",
+                "build/output.md",
+                "temp.md",
+                "template.md",
+                "temp/inside.md",
+            ],
+            "secret.md\nbuild/\ntemp\n",
+        );
+        assert_eq!(
+            found,
+            vec![
+                "keep.md",
+                "root.md",
+                "sub/inside.md",
+                "temp.md",
+                "template.md",
+            ]
+        );
+    }
+
+    #[test]
+    fn gitignore_pattern_matches_exact_name_not_substring() {
+        // The old fuzzy matcher treated the pattern "temp" as a substring and
+        // wrongly ignored "temp.md" and "template.md". A real gitignore only
+        // matches something named exactly "temp".
+        let found = collect_markdown_files(&["temp.md", "template.md", "other.md"], "temp\n");
+        assert_eq!(found, vec!["other.md", "temp.md", "template.md"]);
+    }
+
+    #[test]
+    fn gitignore_glob_wildcards_match_at_any_depth() {
+        // "**/secret.md" must match secret.md at the root, one level down, and
+        // two levels down — git's "match at any depth" behavior.
+        let found = collect_markdown_files(
+            &[
+                "secret.md",
+                "sub/secret.md",
+                "sub/deep/secret.md",
+                "keep.md",
+            ],
+            "**/secret.md\n",
+        );
+        assert_eq!(found, vec!["keep.md"]);
+    }
+
+    #[test]
+    fn gitignore_negation_re_includes_a_file() {
+        let found = collect_markdown_files(&["keep.md", "other.md"], "*.md\n!keep.md\n");
+        assert_eq!(found, vec!["keep.md"]);
     }
 }

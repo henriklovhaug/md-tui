@@ -40,6 +40,7 @@ tree-sitter = [
 network = ["ureq"]
 
 [dependencies]
+arboard = { version = "3", default-features = false }
 ratatui = { version = "0.30.2", features = ["macros", "all-widgets", "serde"] }
 crossterm = { version = "0.29.0", features = ["use-dev-tty"] }
 ratatui-image = { version = "12.0.0", default-features = false, features = ["image-defaults", "crossterm"] }
@@ -48,6 +49,7 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 config = { version = "0.15.27", default-features = false, features = ["toml"] }
 dirs = "7.0.0"
 image = { version = "0.25.10", default-features = false }
+ignore = "0.4"
 itertools = "0.16.0"
 notify = "9.0.0"
 open = "5.4.5"

@@ -196,10 +196,13 @@ impl ComponentRoot {
                 let height = comp.y_offset();
                 comp.content().iter().enumerate().for_each(|(index, row)| {
                     row.iter().for_each(|c| {
-                        if matches!(
-                            c.kind(),
-                            WordType::Link | WordType::Selected | WordType::FootnoteInline
-                        ) {
+                        // A selected inline `code` span is marked `Selected`
+                        // too, but it is not a link.
+                        let selected_link =
+                            c.kind() == WordType::Selected && c.previous_type() != WordType::Code;
+                        if matches!(c.kind(), WordType::Link | WordType::FootnoteInline)
+                            || selected_link
+                        {
                             indexes.push((count, height + index as u16));
                             count += 1;
                         }
@@ -292,6 +295,58 @@ impl ComponentRoot {
             last_source_line = text.source_lines().end - 1;
         }
         last_source_line
+    }
+
+    /// The code block with the largest vertical overlap with the viewport
+    /// `[scroll, scroll + viewport_height)`, if any. Used by the Copy action so
+    /// a block taller than the screen is still located from its visible part.
+    #[must_use]
+    pub fn code_block_under(&self, scroll: u16, viewport_height: u16) -> Option<&TextComponent> {
+        let view_start = scroll;
+        let view_end = scroll.saturating_add(viewport_height);
+        let mut best: Option<&TextComponent> = None;
+        let mut best_overlap = 0u16;
+        let mut offset = 0u16;
+        for component in &self.components {
+            let height = component.height();
+            if let Component::TextComponent(text) = component
+                && height > 0
+                && text.kind() == TextNode::CodeBlock
+            {
+                let overlap = offset
+                    .saturating_add(height)
+                    .min(view_end)
+                    .saturating_sub(offset.max(view_start));
+                if overlap > best_overlap {
+                    best_overlap = overlap;
+                    best = Some(text);
+                }
+            }
+            offset = offset.saturating_add(height);
+        }
+        best
+    }
+
+    /// The text component rendered at document row `row`, together with the
+    /// 0-based index of that row inside the component's content. Returns `None`
+    /// for a row occupied by an image or beyond the document.
+    #[must_use]
+    pub fn component_at_row(&self, row: u16) -> Option<(&TextComponent, usize)> {
+        let mut offset = 0u16;
+        for component in &self.components {
+            let height = component.height();
+            if height == 0 {
+                continue;
+            }
+            if row >= offset && row < offset.saturating_add(height) {
+                return match component {
+                    Component::TextComponent(text) => Some((text, (row - offset) as usize)),
+                    Component::Image(_) => None,
+                };
+            }
+            offset = offset.saturating_add(height);
+        }
+        None
     }
 
     /// Return a scroll offset that places the source line at the viewport midpoint.
@@ -613,6 +668,90 @@ impl ComponentRoot {
         }
         self.recompute_visibility();
         Ok(())
+    }
+
+    /// Returns `(index, y_offset)` for each code item in document order: every
+    /// visible code block, plus — when `include_inline` — every inline `code`
+    /// span, positioned at the row it starts on. Callers use it to pick the
+    /// item nearest the current scroll position.
+    #[must_use]
+    pub fn code_item_index_and_height(&self, include_inline: bool) -> Vec<(usize, u16)> {
+        let mut out = Vec::new();
+        let mut idx = 0usize;
+        for c in &self.components {
+            let Component::TextComponent(comp) = c else {
+                continue;
+            };
+            if comp.is_hidden() {
+                continue;
+            }
+            if matches!(comp.kind(), TextNode::CodeBlock) {
+                out.push((idx, comp.y_offset()));
+                idx += 1;
+            } else if include_inline {
+                for row in comp.inline_code_span_rows() {
+                    out.push((idx, comp.y_offset() + row as u16));
+                    idx += 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// Count of cyclable code items; see [`ComponentRoot::code_item_index_and_height`].
+    #[must_use]
+    pub fn num_code_items(&self, include_inline: bool) -> usize {
+        self.code_item_index_and_height(include_inline).len()
+    }
+
+    /// Visually mark the `index`-th code item — a code block, or an inline
+    /// `code` span when `include_inline` — as selected, returning the `y_offset`
+    /// to scroll to. Clears any prior selection first.
+    pub fn select_code_item(&mut self, index: usize, include_inline: bool) -> Result<u16, String> {
+        self.deselect();
+        let mut count = 0;
+        for c in self.components.iter_mut() {
+            let Component::TextComponent(comp) = c else {
+                continue;
+            };
+            if comp.is_hidden() {
+                continue;
+            }
+            if matches!(comp.kind(), TextNode::CodeBlock) {
+                if count == index {
+                    comp.visually_select_code_block();
+                    return Ok(comp.y_offset());
+                }
+                count += 1;
+                continue;
+            }
+            if include_inline {
+                let spans = comp.num_inline_code_spans();
+                if index < count + spans {
+                    let row = comp.visually_select_inline_code(index - count)?;
+                    return Ok(comp.y_offset() + row);
+                }
+                count += spans;
+            }
+        }
+        Err(format!("Code item index out of bounds: {index} >= {count}"))
+    }
+
+    /// The text of the inline `code` span that is currently selected, if any.
+    #[must_use]
+    pub fn selected_inline_code(&self) -> Option<String> {
+        self.components()
+            .into_iter()
+            .filter(|c| !c.is_hidden())
+            .find_map(TextComponent::selected_inline_code)
+    }
+
+    /// The code block that is currently focused, if any.
+    pub fn selected_code_block(&self) -> Result<&TextComponent, String> {
+        self.components()
+            .into_iter()
+            .find(|c| c.is_focused() && matches!(c.kind(), TextNode::CodeBlock))
+            .ok_or_else(|| "No code block is selected".to_string())
     }
 }
 

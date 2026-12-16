@@ -150,6 +150,7 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
                     app.selected = false;
                     app.details_selected = false;
                     app.annotation_selected = false;
+                    app.code_selected = false;
                     app.vertical_scroll = cmp::min(
                         app.vertical_scroll,
                         markdown.height().saturating_sub(height / 2),
@@ -322,6 +323,7 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
                         app.selected = false;
                         app.details_selected = false;
                         app.annotation_selected = false;
+                        app.code_selected = false;
                     }
                 }
             }
