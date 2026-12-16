@@ -29,8 +29,14 @@ pub fn find_md_files_channel(tx: Sender<Option<MdFile>>) {
     }
 
     let mut stack = VecDeque::new();
+    // Guards against symlink cycles.
+    let mut visited = std::collections::HashSet::new();
 
-    stack.push_back(std::path::PathBuf::from("."));
+    let root = std::path::PathBuf::from(".");
+    if let Ok(canonical) = root.canonicalize() {
+        visited.insert(canonical);
+    }
+    stack.push_back(root);
 
     while let Some(path) = stack.pop_front() {
         for entry in if let Ok(entries) = std::fs::read_dir(&path) {
@@ -59,7 +65,12 @@ pub fn find_md_files_channel(tx: Sender<Option<MdFile>>) {
                 continue;
             };
             if path.is_dir() {
-                stack.push_back(path);
+                // Only descend the first time we see a directory.
+                if let Ok(canonical) = path.canonicalize()
+                    && visited.insert(canonical)
+                {
+                    stack.push_back(path);
+                }
             } else if path.extension().unwrap_or_default() == "md" {
                 let (path_str, path_name) =
                     if let (Some(path_str), Some(path_name)) = (path.to_str(), path.file_name()) {
@@ -75,11 +86,16 @@ pub fn find_md_files_channel(tx: Sender<Option<MdFile>>) {
                     continue;
                 }
 
-                tx.send(Some(MdFile::new(
-                    path_str.to_string(),
-                    path_name.to_string(),
-                )))
-                .unwrap();
+                if tx
+                    .send(Some(MdFile::new(
+                        path_str.to_string(),
+                        path_name.to_string(),
+                    )))
+                    .is_err()
+                {
+                    // Receiver is gone (app shut down); stop scanning instead of panicking.
+                    return;
+                }
             } else if let (Some(file_name), Some(path)) = (path.file_name(), path.to_str())
                 && GENERAL_CONFIG.gitignore
                 && file_name == ".gitignore"
@@ -89,7 +105,7 @@ pub fn find_md_files_channel(tx: Sender<Option<MdFile>>) {
         }
     }
 
-    tx.send(None).unwrap();
+    let _ = tx.send(None);
 }
 
 #[must_use]
@@ -103,8 +119,14 @@ pub fn find_md_files() -> FileTree {
     let mut tree = FileTree::new();
 
     let mut stack = VecDeque::new();
+    // Guards against symlink cycles.
+    let mut visited = std::collections::HashSet::new();
 
-    stack.push_back(std::path::PathBuf::from("."));
+    let root = std::path::PathBuf::from(".");
+    if let Ok(canonical) = root.canonicalize() {
+        visited.insert(canonical);
+    }
+    stack.push_back(root);
 
     while let Some(path) = stack.pop_front() {
         for entry in if let Ok(entries) = std::fs::read_dir(&path) {
@@ -118,7 +140,12 @@ pub fn find_md_files() -> FileTree {
                 continue;
             };
             if path.is_dir() {
-                stack.push_back(path);
+                // Only descend into a directory the first time we see it.
+                if let Ok(canonical) = path.canonicalize()
+                    && visited.insert(canonical)
+                {
+                    stack.push_back(path);
+                }
             } else if path.extension().unwrap_or_default() == "md" {
                 let (path_str, path_name) =
                     if let (Some(path_str), Some(path_name)) = (path.to_str(), path.file_name()) {
@@ -165,7 +192,7 @@ pub fn find_files(files: &[MdFile], query: &str) -> Vec<MdFile> {
                 file.path.to_lowercase()
             };
 
-            char_windows(&file_path, query.len())
+            char_windows(&file_path, query.chars().count())
                 .any(|window| damerau_levenshtein(window, query) == 0)
         })
         .cloned()
@@ -189,7 +216,7 @@ pub fn find(query: &str, text: &str, precision: usize) -> Vec<usize> {
 
     let case_sensitive = query.chars().any(char::is_uppercase);
 
-    char_windows(text, query.len())
+    char_windows(text, query.chars().count())
         .enumerate()
         .for_each(|(i, window)| {
             let window = if case_sensitive {
@@ -303,6 +330,9 @@ fn matching_words<'a>(query: &str, text: impl IntoIterator<Item = &'a str>) -> V
 
 fn char_windows(src: &str, win_size: usize) -> impl Iterator<Item = &'_ str> {
     src.char_indices().filter_map(move |(from, _)| {
+        if win_size == 0 {
+            return None;
+        }
         src[from..]
             .char_indices()
             .nth(win_size - 1)

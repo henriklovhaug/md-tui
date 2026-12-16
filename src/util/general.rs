@@ -51,10 +51,14 @@ pub static GENERAL_CONFIG: LazyLock<GeneralConfig> = LazyLock::new(|| general_co
 /// The user's settings: `~/.config/mdt/config.toml`, overridden by the environment.
 #[must_use]
 pub fn settings() -> Config {
-    let config_dir = dirs::home_dir().unwrap();
+    // Fall back to no config file instead of panicking when home is unavailable.
+    let config_dir = dirs::home_dir().unwrap_or_default();
     let config_file = config_dir.join(".config").join("mdt").join("config.toml");
-    Config::builder()
-        .add_source(File::with_name(config_file.to_str().unwrap()).required(false))
+    let mut builder = Config::builder();
+    if let Some(path) = config_file.to_str() {
+        builder = builder.add_source(File::with_name(path).required(false));
+    }
+    builder
         .add_source(environment())
         .build()
         .unwrap_or_default()
