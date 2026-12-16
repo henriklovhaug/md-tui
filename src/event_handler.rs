@@ -295,13 +295,20 @@ fn keyboard_mode_view(
             }
             Action::Down => {
                 if app.selected {
-                    app.select_index = cmp::min(app.select_index + 1, markdown.num_links() - 1);
-                    app.vertical_scroll = if let Ok(scroll) = markdown.select(app.select_index) {
-                        app.selected = true;
-                        scroll.saturating_sub(height / 3)
+                    let num_links = markdown.num_links();
+                    if num_links == 0 {
+                        // Stale selection on a linkless document; drop it instead of underflowing.
+                        app.selected = false;
+                        markdown.deselect();
                     } else {
-                        app.vertical_scroll
-                    };
+                        app.select_index = cmp::min(app.select_index + 1, num_links - 1);
+                        app.vertical_scroll = if let Ok(scroll) = markdown.select(app.select_index)
+                        {
+                            scroll.saturating_sub(height / 3)
+                        } else {
+                            app.vertical_scroll
+                        };
+                    }
                 } else if app.details_selected {
                     let max_idx = markdown.num_details().saturating_sub(1);
                     app.details_select_index = cmp::min(app.details_select_index + 1, max_idx);
@@ -670,17 +677,15 @@ fn keyboard_mode_view(
                             None => (url, None),
                         };
 
-                        let (url, heading) = if let Some((url, heading)) = url.split_once('#') {
-                            (url.to_string(), Some(heading.to_string().to_lowercase()))
+                        let path_part = if path_part.ends_with(".md") {
+                            path_part.to_string()
                         } else {
-                            (url.to_string(), None)
+                            format!("{path_part}.md")
                         };
 
-                        let url = if url.ends_with(".md") {
-                            url
-                        } else {
-                            format!("{url}.md")
-                        };
+                        // Resolve relative to the document's directory, not the process CWD.
+                        let current_file = markdown.file_name().map(str::to_owned);
+                        let url = resolve_markdown_link(current_file.as_deref(), &path_part);
 
                         let text = if let Ok(file) = read_to_string(&url) {
                             app.vertical_scroll = 0;
@@ -867,6 +872,17 @@ fn view_action(key: KeyCode, annotation_selected: bool) -> Action {
 fn close_link_preview(key: KeyCode, app: &mut App) {
     if matches!(key, KeyCode::Esc | KeyCode::Char('q')) {
         app.boxes = Boxes::None;
+    }
+}
+
+/// Resolve a markdown link against the current document's directory
+fn resolve_markdown_link(current_file: Option<&str>, url: &str) -> String {
+    if std::path::Path::new(url).is_absolute() {
+        return url.to_string();
+    }
+    match current_file.and_then(|file| std::path::Path::new(file).parent()) {
+        Some(dir) => dir.join(url).to_string_lossy().into_owned(),
+        None => url.to_string(),
     }
 }
 
@@ -1212,5 +1228,52 @@ mod tests {
         handle_heading_popup(KeyCode::Char('q'), &mut app, &mut markdown, 8);
         assert!(!app.headings_open);
         assert_eq!(app.vertical_scroll, 1);
+    }
+
+    #[test]
+    fn resolve_markdown_link_uses_the_document_directory() {
+        assert_eq!(
+            resolve_markdown_link(Some("/home/user/notes/readme.md"), "other.md"),
+            "/home/user/notes/other.md"
+        );
+        assert_eq!(
+            resolve_markdown_link(Some("notes/readme.md"), "other.md"),
+            "notes/other.md"
+        );
+        assert_eq!(
+            resolve_markdown_link(Some("readme.md"), "other.md"),
+            "other.md"
+        );
+        assert_eq!(
+            resolve_markdown_link(Some("/home/user/notes/readme.md"), "/etc/target.md"),
+            "/etc/target.md"
+        );
+        // No open file (stdin): leave the target as-is.
+        assert_eq!(resolve_markdown_link(None, "other.md"), "other.md");
+    }
+
+    #[test]
+    fn down_with_a_stale_selection_on_a_linkless_document_does_not_panic() {
+        // Watcher reloaded a document with no links while a selection was active.
+        let mut markdown = parse_markdown(None, "no links here\n", 80);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        app.selected = true;
+        app.select_index = 0;
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut watcher =
+            notify::PollWatcher::new(tx, notify::Config::default()).expect("poll watcher");
+
+        handle_keyboard_input(
+            KeyCode::Down,
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+
+        assert!(!app.selected);
     }
 }
