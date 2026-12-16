@@ -16,9 +16,6 @@ pub mod keys;
 pub mod themes;
 
 /// Copy `text` to the system clipboard.
-///
-/// Returns `Err` with a human-readable message if the clipboard is unavailable
-/// (e.g. a headless environment) or the write fails.
 pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))?;
@@ -59,16 +56,9 @@ impl From<JumpHistory> for Mode {
 #[derive(Default, Clone)]
 pub struct App {
     pub vertical_scroll: u16,
-    /// Sideways scroll offset applied to a code block that is wider than the
-    /// viewport. It applies to the focused block in code-select mode, and to the
-    /// block named by [`App::horizontal_scroll_target`] in the global view.
-    /// Reset whenever the selection changes or the target switches blocks.
+    /// Sideways scroll offset of a code block wider than the viewport.
     pub horizontal_scroll: u16,
-    /// `y_offset` of the code block that `horizontal_scroll` applies to in the
-    /// global view (no selection mode active). Set by `h`/`l` when they scroll a
-    /// prominent code block sideways; `None` otherwise. `y_offset` is the block's
-    /// position in the document, so it stays valid while the view scrolls
-    /// vertically.
+    /// `y_offset` of the code block `horizontal_scroll` targets in the global view.
     pub horizontal_scroll_target: Option<u16>,
     width: u16,
     pub selected: bool,
@@ -126,8 +116,7 @@ impl App {
         self.heading_index = 0;
         self.boxes = Boxes::None;
         self.help_box.close();
-        // A view-mode search leaves its query in the box; clear it so a stale
-        // query can't surface in the file tree's search box.
+        // Keeps a stale view-mode query from leaking into the file tree's search.
         self.search_box.clear();
     }
 
@@ -137,8 +126,7 @@ impl App {
         self.placement.map_or(0, |placed| placed.lead)
     }
 
-    /// The viewport height whose middle row is the screen's middle row once `lead` blank rows
-    /// push the document down; positions saved or opened in the editor use it.
+    /// Viewport height that centers content once `lead` blank rows push the document down.
     #[must_use]
     pub fn position_height(&self, height: u16) -> u16 {
         height.saturating_sub(self.lead().saturating_mul(2))
@@ -239,9 +227,7 @@ fn test_jump_history() {
 #[cfg(test)]
 #[test]
 fn reset_clears_a_stale_search_query() {
-    // A view-mode search leaves its query in the box. After a reset (e.g.
-    // opening a file from the tree) the box must be empty, or the stale query
-    // leaks into the file tree's live-filter search.
+    // A stale query would leak into the file tree's live filter.
     let mut app = App::default();
     for c in "stale".chars() {
         app.search_box.insert(c);

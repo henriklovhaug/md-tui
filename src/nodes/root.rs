@@ -27,9 +27,9 @@ pub fn heading_at_offset(headings: &[DocumentHeading], offset: u16) -> Option<us
 const H_SCROLL_CENTER_BUFFER: u16 = 2;
 
 /// Whether a code block is prominent enough in the viewport `[scroll,
-/// scroll + viewport_height)` that `h`/`l` should scroll it sideways instead of
-/// half-page scrolling: it either takes up the majority of the screen, or it is
-/// centered in the viewport with a buffer of rows above and below it.
+/// scroll + viewport_height)` that `h`/`l` should scroll it sideways: it either
+/// takes up the majority of the screen, or it is centered in the viewport with a
+/// buffer of rows above and below it.
 fn code_block_is_prominent(block: &TextComponent, scroll: u16, viewport_height: u16) -> bool {
     let top = block.y_offset();
     let bottom = top.saturating_add(block.height());
@@ -356,12 +356,9 @@ impl ComponentRoot {
         best
     }
 
-    /// The code block that `h`/`l` should scroll sideways in the global view:
-    /// the block with the largest overlap with the viewport `[scroll,
-    /// scroll + viewport_height)`, but only when it is prominent enough to be
-    /// what the reader is looking at — see [`code_block_is_prominent`]. Returns
-    /// `None` when no block qualifies, so the caller falls back to half-page
-    /// scrolling.
+    /// The code block `h`/`l` should scroll sideways in the global view: the
+    /// one with the largest viewport overlap when it is prominent enough (see
+    /// [`code_block_is_prominent`]), else `None`.
     #[must_use]
     pub fn horizontal_scroll_target(
         &self,

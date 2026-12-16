@@ -65,10 +65,12 @@ for configuration options.
 | ---------------- | ----------------------------------------------------------------- |
 | `j` or `<Down>`  | Scroll down                                                       |
 | `k` or `<Up>`    | Scroll up                                                         |
-| `h`              | Go up half a page, or scroll a wide code block in view            |
-| `l`              | Go down half a page, or scroll a wide code block in view          |
+| `h`              | Scroll a wide code block in view to the left                      |
+| `l`              | Scroll a wide code block in view to the right                     |
 | `d` or `<Right>` | Scroll one page down                                              |
 | `u` or `<Left>`  | Scroll one page up                                                |
+| `p`              | Scroll half a page down                                           |
+| `P`              | Scroll half a page up                                             |
 | `f` or `/`       | Search                                                            |
 | `n` or `N`       | Jump to next or previous search result                            |
 | `s` or `S`       | Enter select link mode. Different selection strategy              |
@@ -140,10 +142,10 @@ up = 'k'
 down = 'j'
 page_up = 'u'
 page_down = 'd'
-# Half-page scrolling. When a wide code block is centered in or fills most of the
-# view, these scroll that block sideways instead.
-half_page_down = 'l'
-half_page_up = 'h'
+# Half-page scrolling. `h`/`l` instead scroll a wide code block in view
+# sideways; these move by half a page.
+half_page_down = 'p'
+half_page_up = 'P'
 top = 'g'
 bottom = 'G'
 search = 'f'

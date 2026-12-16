@@ -254,20 +254,17 @@ fn keyboard_mode_view(
         return KeyBoardAction::Continue;
     }
 
-    // In the global view (no selection mode) `h`/`l` take on a second job: when a
-    // code block is prominently in view — centered with a buffer, or filling the
-    // majority of the screen — and is wider than the viewport, they scroll that
-    // block sideways instead of paging half a page. Anywhere else they keep their
-    // half-page role.
+    // `h`/`l` scroll a prominent, wide code block sideways in the global view
+    // and are consumed everywhere else; half-page scrolling lives on `P`/`p`.
     if app.boxes == Boxes::None
         && !app.selected
         && !app.details_selected
         && !app.annotation_selected
         && !app.code_selected
     {
-        let is_half_page_up = key == KeyCode::Char(KEY_CONFIG.half_page_up);
-        let is_half_page_down = key == KeyCode::Char(KEY_CONFIG.half_page_down);
-        if is_half_page_up || is_half_page_down {
+        let is_scroll_left = key == KeyCode::Char('h');
+        let is_scroll_right = key == KeyCode::Char('l');
+        if is_scroll_left || is_scroll_right {
             if let Some(block) = markdown.horizontal_scroll_target(app.vertical_scroll, height)
                 && code_block_is_wider_than_viewport(block, app.width())
             {
@@ -276,17 +273,16 @@ fn keyboard_mode_view(
                     app.horizontal_scroll = 0;
                 }
                 app.horizontal_scroll_target = Some(block.y_offset());
-                let direction = if is_half_page_down {
+                let direction = if is_scroll_right {
                     KeyCode::Right
                 } else {
                     KeyCode::Left
                 };
                 scroll_code_block_horizontal(direction, app, block);
-                return KeyBoardAction::Continue;
+            } else {
+                app.horizontal_scroll_target = None;
             }
-            // No prominent (and wide) block here: drop any stale target and let
-            // the key fall through to its half-page action.
-            app.horizontal_scroll_target = None;
+            return KeyBoardAction::Continue;
         }
     }
     match app.boxes {
@@ -2420,9 +2416,9 @@ mod tests {
         let (mut markdown, mut app) = prominent_wide_code_block();
         let mut watcher = test_watcher();
 
-        // `l` (half_page_down) scrolls the block right.
+        // `l` scrolls the block right.
         handle_keyboard_input(
-            KeyCode::Char(KEY_CONFIG.half_page_down),
+            KeyCode::Char('l'),
             &mut app,
             &mut markdown,
             &mut FileTree::default(),
@@ -2442,9 +2438,9 @@ mod tests {
             "'l' must not page vertically while scrolling a block"
         );
 
-        // `h` (half_page_up) scrolls it back to the left edge.
+        // `h` scrolls it back to the left edge.
         handle_keyboard_input(
-            KeyCode::Char(KEY_CONFIG.half_page_up),
+            KeyCode::Char('h'),
             &mut app,
             &mut markdown,
             &mut FileTree::default(),
@@ -2455,7 +2451,7 @@ mod tests {
     }
 
     #[test]
-    fn h_and_l_still_half_page_when_there_is_no_code_block() {
+    fn h_and_l_do_nothing_when_there_is_no_code_block() {
         let text: String = (0..40).map(|i| format!("line {i}\n\n")).collect();
         let mut markdown = parsed(&text);
         let mut app = App::default();
@@ -2466,7 +2462,7 @@ mod tests {
 
         let scroll_before = app.vertical_scroll;
         handle_keyboard_input(
-            KeyCode::Char(KEY_CONFIG.half_page_down),
+            KeyCode::Char('l'),
             &mut app,
             &mut markdown,
             &mut FileTree::default(),
@@ -2478,16 +2474,16 @@ mod tests {
             app.horizontal_scroll, 0,
             "no sideways scroll without a code block"
         );
-        assert!(
-            app.vertical_scroll > scroll_before,
-            "'l' should still half-page down over plain text"
+        assert_eq!(
+            app.vertical_scroll, scroll_before,
+            "'l' must not page vertically; half-page scrolling lives on 'p'"
         );
     }
 
     #[test]
-    fn h_and_l_half_page_when_the_prominent_code_block_is_not_wide() {
+    fn h_and_l_do_nothing_when_the_prominent_code_block_is_not_wide() {
         // A tall block (prominent) whose lines fit the viewport: there is nothing
-        // to scroll sideways, so `l` keeps its half-page role.
+        // to scroll sideways, so `l` stays a no-op instead of paging.
         let code: String = (0..30).map(|i| format!("line{i};\n")).collect();
         let mut markdown = parsed(&format!("```rust\n{code}```\n"));
         let mut app = App::default();
@@ -2498,7 +2494,7 @@ mod tests {
 
         let scroll_before = app.vertical_scroll;
         handle_keyboard_input(
-            KeyCode::Char(KEY_CONFIG.half_page_down),
+            KeyCode::Char('l'),
             &mut app,
             &mut markdown,
             &mut FileTree::default(),
@@ -2510,9 +2506,9 @@ mod tests {
             app.horizontal_scroll, 0,
             "a narrow block has nothing to scroll sideways"
         );
-        assert!(
-            app.vertical_scroll > scroll_before,
-            "'l' should half-page down instead of scrolling a narrow block"
+        assert_eq!(
+            app.vertical_scroll, scroll_before,
+            "'l' must not page vertically over a narrow block"
         );
     }
 
@@ -2528,7 +2524,7 @@ mod tests {
         let mut watcher = test_watcher();
 
         handle_keyboard_input(
-            KeyCode::Char(KEY_CONFIG.half_page_down),
+            KeyCode::Char('l'),
             &mut app,
             &mut markdown,
             &mut FileTree::default(),
@@ -2551,6 +2547,50 @@ mod tests {
         );
         assert!(app.horizontal_scroll_target.is_none());
         assert_eq!(app.horizontal_scroll, 0);
+    }
+
+    #[test]
+    fn half_page_moved_off_h_and_l() {
+        // A tall document so paging actually moves the viewport.
+        let text: String = (0..40).map(|i| format!("line {i}\n\n")).collect();
+        let mut markdown = parsed(&text);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        app.set_width(50);
+        markdown.set_scroll(app.vertical_scroll);
+        let mut watcher = test_watcher();
+
+        // `h`/`l` no longer page at all over plain text.
+        handle_keyboard_input(
+            KeyCode::Char('l'),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert_eq!(app.vertical_scroll, 0, "'l' must not half-page down");
+
+        // The configured half-page keys still do.
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.half_page_down),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert!(app.vertical_scroll > 0, "half-page down should move");
+
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.half_page_up),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert_eq!(app.vertical_scroll, 0, "half-page up should rewind");
     }
 
     // --- copy confirmation --------------------------------------------------

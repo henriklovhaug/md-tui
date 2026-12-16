@@ -181,10 +181,7 @@ fn render_markdown_help(expandend: bool, area: Rect, buf: &mut Buffer) {
             "Select code blocks only".to_string(),
         ]),
         Row::new(vec![
-            format!(
-                "\u{2190}/\u{2192} {}/{}",
-                KEY_CONFIG.half_page_up, KEY_CONFIG.half_page_down
-            ),
+            "\u{2190}/\u{2192} or h/l".to_string(),
             "Scroll wide code block".to_string(),
         ]),
         Row::new(vec![
