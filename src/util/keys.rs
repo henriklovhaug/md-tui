@@ -16,6 +16,7 @@ pub enum Action {
     SelectDetails,
     SelectAnnotation,
     SelectCode,
+    SelectCodeBlocks,
     Headings,
     Theme,
     SearchNext,
@@ -50,6 +51,7 @@ pub struct KeyConfig {
     pub select_details: char,
     pub select_annotation: char,
     pub select_code: char,
+    pub select_code_blocks: char,
     pub headings: char,
     pub theme: char,
     pub edit: char,
@@ -112,6 +114,10 @@ pub fn key_to_action(key: KeyCode) -> Action {
 
             if c == KEY_CONFIG.select_code {
                 return Action::SelectCode;
+            }
+
+            if c == KEY_CONFIG.select_code_blocks {
+                return Action::SelectCodeBlocks;
             }
 
             if c == KEY_CONFIG.headings {
@@ -195,6 +201,7 @@ pub static KEY_CONFIG: LazyLock<KeyConfig> = LazyLock::new(|| {
         select_details: settings.get::<char>("select_details").unwrap_or('D'),
         select_annotation: settings.get::<char>("select_annotation").unwrap_or('c'),
         select_code: settings.get::<char>("select_code").unwrap_or('x'),
+        select_code_blocks: settings.get::<char>("select_code_blocks").unwrap_or('X'),
         headings: settings.get::<char>("headings").unwrap_or('H'),
         theme: settings.get::<char>("theme").unwrap_or('T'),
         search_next: settings.get::<char>("search_next").unwrap_or('n'),

@@ -354,9 +354,102 @@ impl TextComponent {
         self.focused = true;
     }
 
-    /// Clear focus on a `CodeBlock` component.
-    pub fn deselect_code_block(&mut self) {
-        self.focused = false;
+    /// `(row, first word, length)` of every inline `code` span — a run of
+    /// consecutive `Code` words — in document order. Spans already marked
+    /// `Selected` still count, so enumeration is stable while one is selected.
+    fn inline_code_spans(&self) -> Vec<(usize, usize, usize)> {
+        let is_span_word = |word: &Word| {
+            word.kind() == WordType::Code
+                || (word.kind() == WordType::Selected && word.previous_type() == WordType::Code)
+        };
+        let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+        let mut start: Option<(usize, usize)> = None;
+        let mut len = 0;
+        for (row, words) in self.content.iter().enumerate() {
+            for (index, word) in words.iter().enumerate() {
+                if is_span_word(word) {
+                    start.get_or_insert((row, index));
+                    len += 1;
+                } else if let Some((start_row, start_index)) = start.take() {
+                    spans.push((start_row, start_index, len));
+                    len = 0;
+                }
+            }
+        }
+        if let Some((start_row, start_index)) = start {
+            spans.push((start_row, start_index, len));
+        }
+        spans
+    }
+
+    /// The row each inline `code` span starts on, in document order.
+    #[must_use]
+    pub fn inline_code_span_rows(&self) -> Vec<usize> {
+        self.inline_code_spans()
+            .into_iter()
+            .map(|(row, _, _)| row)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn num_inline_code_spans(&self) -> usize {
+        self.inline_code_spans().len()
+    }
+
+    pub fn visually_select_inline_code(&mut self, index: usize) -> Result<u16, String> {
+        let (row, start, len) = *self
+            .inline_code_spans()
+            .get(index)
+            .ok_or_else(|| format!("Inline code index out of bounds: {index}"))?;
+        // Wrapping can split a span over several rows; mark every row it
+        // occupies, not just the first.
+        let mut remaining = len;
+        let (mut row_index, mut word_index) = (row, start);
+        while remaining > 0 {
+            let take = remaining.min(self.content[row_index].len() - word_index);
+            self.content[row_index]
+                .iter_mut()
+                .skip(word_index)
+                .take(take)
+                .for_each(|word| {
+                    // Re-marking would stack another previous_type and lose
+                    // the Code kind on deselect.
+                    if word.kind() != WordType::Selected {
+                        word.set_kind(WordType::Selected);
+                    }
+                });
+            remaining -= take;
+            row_index += 1;
+            word_index = 0;
+        }
+        Ok(row as u16)
+    }
+
+    /// The text of the first selected inline `code` span, if any. Word wrapping
+    /// trims the space where a word moves to a new row, so the rows are
+    /// rejoined with that space restored.
+    #[must_use]
+    pub fn selected_inline_code(&self) -> Option<String> {
+        let mut text = String::new();
+        let mut previous_row: Option<usize> = None;
+        for (row_index, words) in self.content.iter().enumerate() {
+            for word in words {
+                if word.kind() == WordType::Selected {
+                    if previous_row.is_some_and(|r| r != row_index)
+                        && !text.ends_with(char::is_whitespace)
+                        && !text.ends_with('-')
+                        && !word.content().starts_with(char::is_whitespace)
+                    {
+                        text.push(' ');
+                    }
+                    text.push_str(word.content());
+                    previous_row = Some(row_index);
+                } else if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+        }
+        if text.is_empty() { None } else { Some(text) }
     }
 
     pub fn visually_select(&mut self, index: usize) -> Result<(), String> {

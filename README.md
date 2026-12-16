@@ -72,7 +72,8 @@ for configuration options.
 | `n` or `N`       | Jump to next or previous search result                            |
 | `s` or `S`       | Enter select link mode. Different selection strategy              |
 | `D`              | Enter select details mode. Cycle through `<details>` blocks       |
-| `x`              | Enter select code mode. Cycle through code blocks                 |
+| `x`              | Enter select code mode. Cycle through code blocks and inline code |
+| `X`              | Enter select code mode. Cycle through code blocks only            |
 | `K`              | Hover. Preview link targets without following them                |
 | `y`              | Copy selected link, annotation, or code at the cursor             |
 | `<Enter>`        | Select. Open link, search, or toggle fold on selected `<details>` |
@@ -153,8 +154,10 @@ select_link_alt = 'S'
 select_details = 'D'
 # Select CriticMarkup annotations. Press <Enter> to read the selected comment.
 select_annotation = 'c'
-# Select code blocks. Press <Enter> to copy the selected block.
+# Select code blocks and inline code spans. Press <Enter> to copy.
 select_code = 'x'
+# Select code blocks only.
+select_code_blocks = 'X'
 headings = 'H' # open the document heading navigator
 theme = 'T' # open the theme chooser
 edit = 'e'
@@ -171,11 +174,12 @@ sort = 'o'
 Press `T` in the file tree or document view to choose a color theme. `Custom`
 uses the colors in `~/.config/mdt/config.toml`; `Match terminal` resets colors
 to the terminal's palette. `Light`, `Dark`, `Warm light`, and `High contrast`
-provide accent palettes (they do not change the terminal background).
-In the chooser, use `j`/`k` or arrow keys and Enter to apply, `s` to save the
-current palette under a name, and `x` to delete a saved palette (with confirmation).
+provide accent palettes (they do not change the terminal background). In the
+chooser, use `j`/`k` or arrow keys and Enter to apply, `s` to save the current
+palette under a name, and `x` to delete a saved palette (with confirmation).
 Edit custom colors in `config.toml` or saved palettes in
-`~/.config/mdt/themes/<name>.json`. The selected theme is remembered across runs.
+`~/.config/mdt/themes/<name>.json`. The selected theme is remembered across
+runs.
 
 Setting color to `""` will not remove it, but leave it as its default. To remove
 colors, set it to `reset`.
@@ -280,8 +284,8 @@ MD-TUI renders CriticMarkup highlight/comment pairs without their delimiters:
 ```
 
 Press `c` to select an annotation, use `j`/`k`, the arrow keys, or `n`/`N` to
-move between annotations, and press Enter to read its comment. Enter, Escape,
-or `q` closes the comment popup and stays in annotation mode. With the popup
+move between annotations, and press Enter to read its comment. Enter, Escape, or
+`q` closes the comment popup and stays in annotation mode. With the popup
 closed, Escape or `q` exits annotation mode.
 
 ## Links

@@ -68,6 +68,9 @@ pub struct App {
     pub annotation_select_index: usize,
     pub code_selected: bool,
     pub code_select_index: usize,
+    /// Whether the active code selection covers inline `code` spans (`x`) or
+    /// code blocks only (`X`).
+    pub code_select_includes_inline: bool,
     pub headings_open: bool,
     pub heading_index: usize,
     pub mode: Mode,
@@ -105,6 +108,7 @@ impl App {
         self.annotation_select_index = 0;
         self.code_selected = false;
         self.code_select_index = 0;
+        self.code_select_includes_inline = false;
         self.headings_open = false;
         self.heading_index = 0;
         self.boxes = Boxes::None;

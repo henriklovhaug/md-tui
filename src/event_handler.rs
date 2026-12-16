@@ -333,14 +333,17 @@ fn keyboard_mode_view(
                         app.vertical_scroll
                     };
                 } else if app.code_selected {
-                    let max_idx = markdown.num_code_blocks().saturating_sub(1);
+                    let max_idx = markdown
+                        .num_code_items(app.code_select_includes_inline)
+                        .saturating_sub(1);
                     app.code_select_index = cmp::min(app.code_select_index + 1, max_idx);
-                    app.vertical_scroll =
-                        if let Ok(scroll) = markdown.select_code_block(app.code_select_index) {
-                            scroll.saturating_sub(height / 3)
-                        } else {
-                            app.vertical_scroll
-                        };
+                    app.vertical_scroll = if let Ok(scroll) = markdown
+                        .select_code_item(app.code_select_index, app.code_select_includes_inline)
+                    {
+                        scroll.saturating_sub(height / 3)
+                    } else {
+                        app.vertical_scroll
+                    };
                 } else {
                     app.vertical_scroll = cmp::min(
                         app.vertical_scroll + 1,
@@ -377,12 +380,13 @@ fn keyboard_mode_view(
                     };
                 } else if app.code_selected {
                     app.code_select_index = app.code_select_index.saturating_sub(1);
-                    app.vertical_scroll =
-                        if let Ok(scroll) = markdown.select_code_block(app.code_select_index) {
-                            scroll.saturating_sub(height / 3)
-                        } else {
-                            app.vertical_scroll
-                        };
+                    app.vertical_scroll = if let Ok(scroll) = markdown
+                        .select_code_item(app.code_select_index, app.code_select_includes_inline)
+                    {
+                        scroll.saturating_sub(height / 3)
+                    } else {
+                        app.vertical_scroll
+                    };
                 } else {
                     app.vertical_scroll = app.vertical_scroll.saturating_sub(1);
                 }
@@ -563,45 +567,15 @@ fn keyboard_mode_view(
                 };
             }
 
-            // Cycle to the code block nearest (and at-or-below) the current
-            // scroll position. Mirrors `SelectDetails` but for code blocks.
-            // Selection modes are mutually exclusive.
+            // Cycle code items nearest (and at-or-below) the current scroll
+            // position. Mirrors `SelectDetails` but for code. Selection modes
+            // are mutually exclusive.
             Action::SelectCode => {
-                let code_blocks = markdown.code_block_index_and_height();
-                if code_blocks.is_empty() {
-                    app.message_box
-                        .set_message("No code blocks found".to_string());
-                    app.boxes = Boxes::Error;
-                    return KeyBoardAction::Continue;
-                }
+                cycle_code_selection(app, markdown, height, true);
+            }
 
-                // Clear any other selection mode first.
-                app.selected = false;
-                app.details_selected = false;
-                app.annotation_selected = false;
-                markdown.deselect();
-                markdown.deselect_details();
-
-                let next_idx = if app.code_selected {
-                    // Already in code mode — advance to the next block.
-                    cmp::min(app.code_select_index + 1, code_blocks.len() - 1)
-                } else {
-                    // Pick the first block at or below the current scroll
-                    // position, else the last one above.
-                    code_blocks
-                        .iter()
-                        .find(|(_, y)| *y >= app.vertical_scroll)
-                        .map(|(i, _)| *i)
-                        .unwrap_or(code_blocks.last().map(|(i, _)| *i).unwrap_or(0))
-                };
-
-                app.code_select_index = next_idx;
-                app.code_selected = true;
-                app.vertical_scroll = if let Ok(scroll) = markdown.select_code_block(next_idx) {
-                    scroll.saturating_sub(height / 3)
-                } else {
-                    app.vertical_scroll
-                };
+            Action::SelectCodeBlocks => {
+                cycle_code_selection(app, markdown, height, false);
             }
 
             Action::Headings => {
@@ -831,6 +805,58 @@ fn keyboard_mode_view(
     KeyBoardAction::Continue
 }
 
+/// Cycle the code selection: `x` covers code blocks and inline `code` spans,
+/// `X` code blocks only. Re-pressing the same key advances to the next item;
+/// switching keys restarts from the item nearest the current scroll position.
+/// Selection modes are mutually exclusive.
+fn cycle_code_selection(
+    app: &mut App,
+    markdown: &mut ComponentRoot,
+    height: u16,
+    include_inline: bool,
+) {
+    // Clear any other selection mode first; this also restores marked inline
+    // spans so the item list below is stable.
+    app.selected = false;
+    app.details_selected = false;
+    app.annotation_selected = false;
+    markdown.deselect();
+    markdown.deselect_details();
+
+    let items = markdown.code_item_index_and_height(include_inline);
+    if items.is_empty() {
+        app.message_box.set_message(if include_inline {
+            "No code found".to_string()
+        } else {
+            "No code blocks found".to_string()
+        });
+        app.boxes = Boxes::Error;
+        return;
+    }
+
+    let same_mode = app.code_selected && app.code_select_includes_inline == include_inline;
+    let next_idx = if same_mode {
+        cmp::min(app.code_select_index + 1, items.len() - 1)
+    } else {
+        // Pick the first item at or below the current scroll position, else
+        // the last one above.
+        items
+            .iter()
+            .find(|(_, y)| *y >= app.vertical_scroll)
+            .map(|(i, _)| *i)
+            .unwrap_or(items.last().map(|(i, _)| *i).unwrap_or(0))
+    };
+
+    app.code_select_index = next_idx;
+    app.code_selected = true;
+    app.code_select_includes_inline = include_inline;
+    app.vertical_scroll = if let Ok(scroll) = markdown.select_code_item(next_idx, include_inline) {
+        scroll.saturating_sub(height / 3)
+    } else {
+        app.vertical_scroll
+    };
+}
+
 fn handle_heading_popup(key: KeyCode, app: &mut App, markdown: &mut ComponentRoot, height: u16) {
     let headings = markdown.headings();
     if headings.is_empty() {
@@ -999,8 +1025,9 @@ fn show_selected_target(app: &mut App, markdown: &ComponentRoot) {
 /// Priority: the selected annotation's comment, then the selected
 /// link/footnote target, then the selected code block, then the code at the
 /// current scroll position (a code block under the viewport, or an inline
-/// `code` span on the line at the viewport midpoint). Returns an error when
-/// there is nothing to copy. Split out from the clipboard write so it can be
+/// `code` span on the line at the viewport midpoint), and finally the prose
+/// on the source line at the viewport midpoint. Returns an error when there
+/// is nothing to copy. Split out from the clipboard write so it can be
 /// tested without a system clipboard.
 fn selected_text_to_copy(
     app: &App,
@@ -1014,10 +1041,18 @@ fn selected_text_to_copy(
     } else if app.selected {
         Ok(markdown.selected().to_string())
     } else if app.code_selected {
-        markdown.selected_code_block().map(code_block_text)
+        markdown
+            .selected_code_block()
+            .map(code_block_text)
+            .or_else(|_| {
+                markdown
+                    .selected_inline_code()
+                    .ok_or("No code selected".to_string())
+            })
     } else {
         code_text_to_copy(markdown, app.vertical_scroll, height)
-            .ok_or_else(|| "No link, footnote, comment, or code at the cursor".to_string())
+            .or_else(|| text_at_cursor(markdown, app.vertical_scroll, height))
+            .ok_or_else(|| "Nothing to copy at the cursor".to_string())
     }
 }
 
@@ -1072,19 +1107,90 @@ fn code_block_text(component: &TextComponent) -> String {
     lines.join("\n")
 }
 
-/// The inline `code` spans on one rendered row, joined with spaces, or `None`
-/// when the row has none.
+/// The inline `code` spans on one rendered row, or `None` when the row has
+/// none. Spans are joined with spaces; words that already carry their own
+/// whitespace (multi-word spans) are concatenated as-is.
 fn inline_code_in_row(component: &TextComponent, row: usize) -> Option<String> {
     let line = component.content().get(row)?;
-    let codes: Vec<&str> = line
-        .iter()
-        .filter(|word| word.kind() == WordType::Code)
-        .map(|word| word.content())
-        .collect();
-    if codes.is_empty() {
+    let mut text = String::new();
+    for word in line.iter().filter(|word| word.kind() == WordType::Code) {
+        let content = word.content();
+        if !text.is_empty()
+            && !text.ends_with(char::is_whitespace)
+            && !content.starts_with(char::is_whitespace)
+        {
+            text.push(' ');
+        }
+        text.push_str(content);
+    }
+    if text.is_empty() { None } else { Some(text) }
+}
+
+/// The prose at the current scroll position: the source line the viewport
+/// midpoint rests on. Words carry their source line, so a sentence wrapped
+/// over several rows is copied whole.
+fn text_at_cursor(markdown: &ComponentRoot, scroll: u16, height: u16) -> Option<String> {
+    let mut row = scroll
+        .saturating_add(height / 2)
+        .min(markdown.height().saturating_sub(1));
+    // A document shorter than the viewport leaves the midpoint past its end,
+    // and trailing line breaks carry no text; take the nearest row with prose.
+    loop {
+        if let Some((component, row_in_component)) = markdown.component_at_row(row)
+            && let Some(text) = prose_at_row(component, row_in_component)
+        {
+            return Some(text);
+        }
+        if row == 0 {
+            return None;
+        }
+        row -= 1;
+    }
+}
+
+/// The prose of the source line that `row` of `component` starts with: every
+/// word on that line, including the parts word wrapping pushed onto later
+/// rows. `None` when the row holds no prose.
+fn prose_at_row(component: &TextComponent, row: usize) -> Option<String> {
+    let target = component.source_line_at_row(row as u16);
+
+    let mut text = String::new();
+    let mut current_line = 0;
+    let mut previous_row: Option<usize> = None;
+    'collect: for (row_index, words) in component.content().iter().enumerate() {
+        for word in words {
+            // Words mdt inserts (markers, separators) have no source line and
+            // belong to the line of the word before them.
+            let source = if word.source_line() > 0 {
+                word.source_line()
+            } else {
+                current_line
+            };
+            if source < target {
+                current_line = source;
+                continue;
+            }
+            if source > target {
+                break 'collect;
+            }
+            // Word wrapping trims the space at a row break; restore it unless
+            // the line already ends with whitespace or a hyphen split.
+            if previous_row.is_some_and(|r| r != row_index)
+                && !text.ends_with(char::is_whitespace)
+                && !text.ends_with('-')
+                && !word.content().starts_with(char::is_whitespace)
+            {
+                text.push(' ');
+            }
+            text.push_str(word.content());
+            current_line = source;
+            previous_row = Some(row_index);
+        }
+    }
+    if text.trim().is_empty() {
         None
     } else {
-        Some(codes.join(" "))
+        Some(text.trim_end().to_owned())
     }
 }
 
@@ -1117,9 +1223,9 @@ fn copy_confirmation(text: &str) -> String {
 /// Reports the outcome (or the reason there is nothing to copy) through the
 /// message box, matching how the rest of the app surfaces feedback.
 fn copy_selected_to_clipboard(app: &mut App, markdown: &ComponentRoot, height: u16) {
-    match selected_text_to_copy(app, markdown, height).and_then(|text| {
-        crate::util::copy_to_clipboard(&text).map(|()| text)
-    }) {
+    match selected_text_to_copy(app, markdown, height)
+        .and_then(|text| crate::util::copy_to_clipboard(&text).map(|()| text))
+    {
         Ok(text) => {
             app.message_box.set_message(copy_confirmation(&text));
             app.boxes = Boxes::Error;
@@ -1491,10 +1597,7 @@ mod tests {
     fn copy_key_triggers_the_copy_action() {
         // Use the configured key so the test tracks the real binding.
         let copy = KEY_CONFIG.copy;
-        assert!(matches!(
-            key_to_action(KeyCode::Char(copy)),
-            Action::Copy
-        ));
+        assert!(matches!(key_to_action(KeyCode::Char(copy)), Action::Copy));
     }
 
     #[test]
@@ -1524,10 +1627,32 @@ mod tests {
     }
 
     #[test]
-    fn copy_text_errors_when_nothing_is_selected() {
+    fn copy_text_falls_back_to_the_prose_at_the_cursor() {
         let markdown = parsed("Just text, no links or annotations.");
         let app = App::default();
+        assert_eq!(
+            selected_text_to_copy(&app, &markdown, 20).expect("copy text"),
+            "Just text, no links or annotations."
+        );
+    }
+
+    #[test]
+    fn copy_text_errors_on_an_empty_document() {
+        let markdown = parsed("");
+        let app = App::default();
         assert!(selected_text_to_copy(&app, &markdown, 20).is_err());
+    }
+
+    #[test]
+    fn a_sentence_wrapped_over_several_rows_is_copied_whole() {
+        // A narrow pane wraps the sentence over two rows; the words keep
+        // their source line, so the whole line is copied, not the visible row.
+        let markdown = parse_markdown(None, "this inline thing should be copyable", 20);
+        let app = App::default();
+        assert_eq!(
+            selected_text_to_copy(&app, &markdown, 20).expect("copy text"),
+            "this inline thing should be copyable"
+        );
     }
 
     // --- copying code -------------------------------------------------------
@@ -1606,6 +1731,36 @@ mod tests {
     }
 
     #[test]
+    fn a_span_wrapped_over_several_rows_is_fully_selected_and_copied() {
+        // Width 12 wraps the span over three rows and trims the space word at
+        // the first row break; the selection must mark every row of the span
+        // and the copy must restore the trimmed space.
+        let mut markdown = parse_markdown(None, "Use `one two three four five six` here.", 12);
+        markdown.set_scroll(0);
+        markdown.select_code_item(0, true).expect("select span");
+
+        let para = markdown
+            .components()
+            .into_iter()
+            .find(|c| c.kind() == TextNode::Paragraph)
+            .expect("paragraph");
+        assert!(
+            para.content()
+                .iter()
+                .flatten()
+                .all(|word| word.kind() != WordType::Code),
+            "every word of the span should be marked"
+        );
+
+        let mut app = App::default();
+        app.code_selected = true;
+        assert_eq!(
+            selected_text_to_copy(&app, &markdown, 20).expect("copy text"),
+            "one two three four five six"
+        );
+    }
+
+    #[test]
     fn inline_code_in_row_collects_every_span() {
         let root = parsed("Use `std::io` and `std::fmt` here.");
         let para = root
@@ -1616,6 +1771,31 @@ mod tests {
         assert_eq!(
             inline_code_in_row(para, 0).as_deref(),
             Some("std::io std::fmt")
+        );
+    }
+
+    #[test]
+    fn inline_code_in_row_keeps_a_multi_word_span_intact() {
+        let root = parsed("Use `foo bar` and `baz` here.");
+        let para = root
+            .components()
+            .into_iter()
+            .find(|c| c.kind() == TextNode::Paragraph)
+            .expect("a paragraph");
+        // A multi-word span keeps its internal spacing; separate spans are
+        // joined with a single space.
+        assert_eq!(inline_code_in_row(para, 0).as_deref(), Some("foo bar baz"));
+    }
+
+    #[test]
+    fn inline_code_still_wins_over_the_prose_fallback() {
+        // A viewport of height 4 puts the midpoint on the inline-code
+        // paragraph; the code span is copied, not the surrounding prose.
+        let markdown = parsed("Intro line.\n\nUse `std::io` for input.\n");
+        let app = App::default();
+        assert_eq!(
+            selected_text_to_copy(&app, &markdown, 4).expect("copy text"),
+            "std::io"
         );
     }
 
@@ -1645,21 +1825,23 @@ mod tests {
     }
 
     #[test]
-    fn num_code_blocks_counts_each_visible_block() {
-        let markdown =
-            parsed("```rust\nfn a() {}\n```\n\ntext\n\n```rust\nfn b() {}\n```\n");
-        assert_eq!(markdown.num_code_blocks(), 2);
+    fn num_code_items_counts_each_visible_block() {
+        let markdown = parsed("```rust\nfn a() {}\n```\n\ntext\n\n```rust\nfn b() {}\n```\n");
+        assert_eq!(markdown.num_code_items(false), 2);
     }
 
     #[test]
     fn select_code_block_focuses_the_requested_block() {
-        let mut markdown =
-            parsed("```rust\nfn a() {}\n```\n\ntext\n\n```rust\nfn b() {}\n```\n");
+        let mut markdown = parsed("```rust\nfn a() {}\n```\n\ntext\n\n```rust\nfn b() {}\n```\n");
         // `y_offset` is only assigned during layout (the render loop calls
         // `set_scroll`), so lay the document out before reading offsets.
         markdown.set_scroll(0);
-        let first = markdown.select_code_block(0).expect("select first block");
-        let second = markdown.select_code_block(1).expect("select second block");
+        let first = markdown
+            .select_code_item(0, false)
+            .expect("select first block");
+        let second = markdown
+            .select_code_item(1, false)
+            .expect("select second block");
 
         // Blocks are cycled in document order, so the second sits below the first.
         assert!(second > first, "second block should be below the first");
@@ -1678,7 +1860,9 @@ mod tests {
     #[test]
     fn copy_text_is_the_selected_code_block() {
         let mut markdown = parsed("```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n");
-        markdown.select_code_block(0).expect("select code block");
+        markdown
+            .select_code_item(0, false)
+            .expect("select code block");
         let mut app = App::default();
         app.code_selected = true;
         assert_eq!(
@@ -1719,9 +1903,8 @@ mod tests {
 
     #[test]
     fn entering_code_mode_clears_a_link_selection() {
-        let mut markdown = parsed(
-            "See [the docs](https://example.com/docs).\n\n```rust\nfn main() {}\n```\n",
-        );
+        let mut markdown =
+            parsed("See [the docs](https://example.com/docs).\n\n```rust\nfn main() {}\n```\n");
         let mut app = App::default();
         app.mode = Mode::View;
 
@@ -1755,6 +1938,151 @@ mod tests {
         assert!(app.code_selected, "code mode should be active");
     }
 
+    // --- inline code selection -----------------------------------------------
+
+    #[test]
+    fn code_items_list_blocks_and_spans_in_document_order() {
+        let mut markdown =
+            parsed("Intro `one` text.\n\n```rust\nfn a() {}\n```\n\nMore `two` words.\n");
+        markdown.set_scroll(0);
+        assert_eq!(markdown.code_item_index_and_height(true).len(), 3);
+        assert_eq!(markdown.code_item_index_and_height(false).len(), 1);
+    }
+
+    #[test]
+    fn select_code_covers_inline_spans_and_blocks_in_document_order() {
+        let mut markdown =
+            parsed("Intro `one` text.\n\n```rust\nfn a() {}\n```\n\nMore `two two` words.\n");
+        markdown.set_scroll(0);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let x = KEY_CONFIG.select_code.to_string();
+
+        press(&x, &mut app, &mut markdown, 20);
+        assert!(app.code_selected);
+        assert!(app.code_select_includes_inline);
+        assert_eq!(app.code_select_index, 0);
+        assert_eq!(markdown.selected_inline_code().as_deref(), Some("one"));
+
+        press(&x, &mut app, &mut markdown, 20);
+        assert_eq!(app.code_select_index, 1);
+        assert!(markdown.selected_code_block().is_ok());
+        assert_eq!(markdown.selected_inline_code(), None);
+
+        press(&x, &mut app, &mut markdown, 20);
+        assert_eq!(app.code_select_index, 2);
+        assert_eq!(markdown.selected_inline_code().as_deref(), Some("two two"));
+    }
+
+    #[test]
+    fn select_code_blocks_skips_inline_spans() {
+        let mut markdown = parsed("Intro `one` text.\n\n```rust\nfn a() {}\n```\n");
+        markdown.set_scroll(0);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let blocks = KEY_CONFIG.select_code_blocks.to_string();
+
+        press(&blocks, &mut app, &mut markdown, 20);
+        assert!(!app.code_select_includes_inline);
+        assert_eq!(app.code_select_index, 0);
+        assert!(markdown.selected_code_block().is_ok());
+        assert_eq!(markdown.selected_inline_code(), None);
+
+        // There is nothing past the only block; the selection stays put.
+        press(&blocks, &mut app, &mut markdown, 20);
+        assert_eq!(app.code_select_index, 0);
+    }
+
+    #[test]
+    fn switching_code_keys_restarts_at_the_nearest_item() {
+        let mut markdown = parsed("```rust\nfn a() {}\n```\n\nMore `two` words.\n");
+        markdown.set_scroll(0);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let x = KEY_CONFIG.select_code.to_string();
+        let blocks = KEY_CONFIG.select_code_blocks.to_string();
+
+        // Scroll past the block so the inline span is the nearest item.
+        app.vertical_scroll = markdown.code_item_index_and_height(true)[0].1 + 1;
+
+        press(&x, &mut app, &mut markdown, 20);
+        assert!(app.code_select_includes_inline);
+        assert_eq!(app.code_select_index, 1);
+        assert_eq!(markdown.selected_inline_code().as_deref(), Some("two"));
+
+        // Switching to the blocks-only key restarts at the nearest block.
+        press(&blocks, &mut app, &mut markdown, 20);
+        assert!(!app.code_select_includes_inline);
+        assert_eq!(app.code_select_index, 0);
+        assert!(markdown.selected_code_block().is_ok());
+        assert_eq!(markdown.selected_inline_code(), None);
+    }
+
+    #[test]
+    fn down_advances_the_inline_code_selection() {
+        let mut markdown = parsed("Intro `one` text.\n\n```rust\nfn a() {}\n```\n");
+        markdown.set_scroll(0);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let x = KEY_CONFIG.select_code.to_string();
+
+        press(&x, &mut app, &mut markdown, 20);
+        assert_eq!(app.code_select_index, 0);
+
+        press(&KEY_CONFIG.down.to_string(), &mut app, &mut markdown, 20);
+        assert_eq!(app.code_select_index, 1);
+        assert!(markdown.selected_code_block().is_ok());
+    }
+
+    #[test]
+    fn copy_text_is_the_selected_inline_span() {
+        let mut markdown = parsed("Use `foo bar baz` now.\n");
+        markdown.set_scroll(0);
+        markdown.select_code_item(0, true).expect("select span");
+        let mut app = App::default();
+        app.code_selected = true;
+        assert_eq!(
+            selected_text_to_copy(&app, &markdown, 20).expect("copy text"),
+            "foo bar baz"
+        );
+    }
+
+    #[test]
+    fn escape_clears_the_inline_span_selection() {
+        let mut markdown = parsed("Intro `one` text.\n");
+        markdown.set_scroll(0);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let x = KEY_CONFIG.select_code.to_string();
+
+        press(&x, &mut app, &mut markdown, 20);
+        assert_eq!(markdown.selected_inline_code().as_deref(), Some("one"));
+
+        press("⎋", &mut app, &mut markdown, 20);
+        assert!(!app.code_selected);
+        assert_eq!(markdown.selected_inline_code(), None);
+        // The span's words are restored to their code kind.
+        let para = markdown
+            .components()
+            .into_iter()
+            .find(|c| c.kind() == TextNode::Paragraph)
+            .expect("paragraph");
+        assert!(
+            para.content()
+                .iter()
+                .flatten()
+                .any(|word| word.kind() == WordType::Code)
+        );
+    }
+
+    #[test]
+    fn a_selected_inline_span_is_not_counted_as_a_link() {
+        let mut markdown = parsed("Intro `one` text.\n\nSee [the docs](https://example.com).\n");
+        markdown.set_scroll(0);
+        markdown.select_code_item(0, true).expect("select span");
+        assert_eq!(markdown.link_index_and_height().len(), 1);
+    }
+
     // --- copy confirmation --------------------------------------------------
 
     #[test]
@@ -1775,10 +2103,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.len() > COPY_ECHO_LIMIT);
-        assert_eq!(
-            copy_confirmation(&text),
-            "Copied 40 lines to clipboard"
-        );
+        assert_eq!(copy_confirmation(&text), "Copied 40 lines to clipboard");
     }
 
     #[test]

@@ -1,8 +1,4 @@
-use std::{
-    collections::VecDeque,
-    path::Path,
-    sync::mpsc::Sender,
-};
+use std::{collections::VecDeque, path::Path, sync::mpsc::Sender};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use itertools::Itertools;
@@ -133,7 +129,10 @@ pub fn find_md_files_channel(tx: Sender<Option<MdFile>>) {
         let Some(path_str) = path.to_str() else {
             return true;
         };
-        let path_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("UNKNOWN");
+        let path_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("UNKNOWN");
         // If the receiver is gone (the app shut down) stop scanning instead of
         // panicking the worker thread.
         tx.send(Some(MdFile::new(
@@ -153,7 +152,10 @@ pub fn find_md_files() -> FileTree {
         let Some(path_str) = path.to_str() else {
             return true;
         };
-        let path_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("UNKNOWN");
+        let path_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("UNKNOWN");
         tree.add_file(MdFile::new(path_str.to_string(), path_name.to_string()));
         true
     });
@@ -703,7 +705,12 @@ your markdown notes, or opening external links from someones README.
         // "**/secret.md" must match secret.md at the root, one level down, and
         // two levels down — git's "match at any depth" behavior.
         let found = collect_markdown_files(
-            &["secret.md", "sub/secret.md", "sub/deep/secret.md", "keep.md"],
+            &[
+                "secret.md",
+                "sub/secret.md",
+                "sub/deep/secret.md",
+                "keep.md",
+            ],
             "**/secret.md\n",
         );
         assert_eq!(found, vec!["keep.md"]);

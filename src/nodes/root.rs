@@ -196,10 +196,13 @@ impl ComponentRoot {
                 let height = comp.y_offset();
                 comp.content().iter().enumerate().for_each(|(index, row)| {
                     row.iter().for_each(|c| {
-                        if matches!(
-                            c.kind(),
-                            WordType::Link | WordType::Selected | WordType::FootnoteInline
-                        ) {
+                        // A selected inline `code` span is marked `Selected`
+                        // too, but it is not a link.
+                        let selected_link =
+                            c.kind() == WordType::Selected && c.previous_type() != WordType::Code;
+                        if matches!(c.kind(), WordType::Link | WordType::FootnoteInline)
+                            || selected_link
+                        {
                             indexes.push((count, height + index as u16));
                             count += 1;
                         }
@@ -667,70 +670,80 @@ impl ComponentRoot {
         Ok(())
     }
 
-    /// Count of code blocks that are currently *visible* (not hidden by a
-    /// folded block). Used by the event handler to bound the cyclable
-    /// selection index.
+    /// Returns `(index, y_offset)` for each code item in document order: every
+    /// visible code block, plus — when `include_inline` — every inline `code`
+    /// span, positioned at the row it starts on. Callers use it to pick the
+    /// item nearest the current scroll position.
     #[must_use]
-    pub fn num_code_blocks(&self) -> usize {
-        self.components
-            .iter()
-            .filter_map(|f| match f {
-                Component::TextComponent(comp) => Some(comp),
-                Component::Image(_) => None,
-            })
-            .filter(|comp| !comp.is_hidden() && matches!(comp.kind(), TextNode::CodeBlock))
-            .count()
-    }
-
-    /// Returns `(index, y_offset)` for each visible code block, in document
-    /// order. Parallels `details_index_and_height` — callers use it to pick the
-    /// block nearest the current scroll position.
-    #[must_use]
-    pub fn code_block_index_and_height(&self) -> Vec<(usize, u16)> {
+    pub fn code_item_index_and_height(&self, include_inline: bool) -> Vec<(usize, u16)> {
         let mut out = Vec::new();
         let mut idx = 0usize;
         for c in &self.components {
-            if let Component::TextComponent(comp) = c
-                && !comp.is_hidden()
-                && matches!(comp.kind(), TextNode::CodeBlock)
-            {
+            let Component::TextComponent(comp) = c else {
+                continue;
+            };
+            if comp.is_hidden() {
+                continue;
+            }
+            if matches!(comp.kind(), TextNode::CodeBlock) {
                 out.push((idx, comp.y_offset()));
                 idx += 1;
+            } else if include_inline {
+                for row in comp.inline_code_span_rows() {
+                    out.push((idx, comp.y_offset() + row as u16));
+                    idx += 1;
+                }
             }
         }
         out
     }
 
-    /// Visually mark the `index`-th visible code block as focused, returning its
-    /// `y_offset` so the caller can scroll it into view. Clears any prior code
-    /// block focus first.
-    pub fn select_code_block(&mut self, index: usize) -> Result<u16, String> {
-        self.deselect_code_blocks();
+    /// Count of cyclable code items; see [`ComponentRoot::code_item_index_and_height`].
+    #[must_use]
+    pub fn num_code_items(&self, include_inline: bool) -> usize {
+        self.code_item_index_and_height(include_inline).len()
+    }
+
+    /// Visually mark the `index`-th code item — a code block, or an inline
+    /// `code` span when `include_inline` — as selected, returning the `y_offset`
+    /// to scroll to. Clears any prior selection first.
+    pub fn select_code_item(&mut self, index: usize, include_inline: bool) -> Result<u16, String> {
+        self.deselect();
         let mut count = 0;
         for c in self.components.iter_mut() {
-            if let Component::TextComponent(comp) = c
-                && !comp.is_hidden()
-                && matches!(comp.kind(), TextNode::CodeBlock)
-            {
+            let Component::TextComponent(comp) = c else {
+                continue;
+            };
+            if comp.is_hidden() {
+                continue;
+            }
+            if matches!(comp.kind(), TextNode::CodeBlock) {
                 if count == index {
                     comp.visually_select_code_block();
                     return Ok(comp.y_offset());
                 }
                 count += 1;
+                continue;
+            }
+            if include_inline {
+                let spans = comp.num_inline_code_spans();
+                if index < count + spans {
+                    let row = comp.visually_select_inline_code(index - count)?;
+                    return Ok(comp.y_offset() + row);
+                }
+                count += spans;
             }
         }
-        Err(format!("Code block index out of bounds: {index} >= {count}"))
+        Err(format!("Code item index out of bounds: {index} >= {count}"))
     }
 
-    /// Clear focus from whichever code block currently has it.
-    pub fn deselect_code_blocks(&mut self) {
-        for c in self.components.iter_mut() {
-            if let Component::TextComponent(comp) = c
-                && matches!(comp.kind(), TextNode::CodeBlock)
-            {
-                comp.deselect_code_block();
-            }
-        }
+    /// The text of the inline `code` span that is currently selected, if any.
+    #[must_use]
+    pub fn selected_inline_code(&self) -> Option<String> {
+        self.components()
+            .into_iter()
+            .filter(|c| !c.is_hidden())
+            .find_map(TextComponent::selected_inline_code)
     }
 
     /// The code block that is currently focused, if any.
