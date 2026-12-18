@@ -34,6 +34,7 @@ fn clips_lower_bound(area: Rect, component: &TextComponent) -> bool {
         > area.height
 }
 
+#[derive(Clone, Copy)]
 enum Clipping {
     Both,
     Upper,
@@ -41,64 +42,79 @@ enum Clipping {
     None,
 }
 
-impl Widget for TextComponent {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let kind = self.kind();
+/// Renders one component at its document position, clipped to `area`.
+/// By reference: cloning the word tree per frame cost more than the drawing.
+pub fn render_text_component(component: &TextComponent, area: Rect, buf: &mut Buffer) {
+    let kind = component.kind();
 
-        let y = self.y_offset().saturating_sub(self.scroll_offset());
+    let y = component
+        .y_offset()
+        .saturating_sub(component.scroll_offset());
 
-        let clips = if clips_upper_bound(area, &self) && clips_lower_bound(area, &self) {
-            Clipping::Both
-        } else if clips_upper_bound(area, &self) {
-            Clipping::Upper
-        } else if clips_lower_bound(area, &self) {
-            Clipping::Lower
-        } else {
-            Clipping::None
-        };
+    let clips = if clips_upper_bound(area, component) && clips_lower_bound(area, component) {
+        Clipping::Both
+    } else if clips_upper_bound(area, component) {
+        Clipping::Upper
+    } else if clips_lower_bound(area, component) {
+        Clipping::Lower
+    } else {
+        Clipping::None
+    };
 
-        let height = match clips {
-            Clipping::Both => {
-                let new_y = self.y_offset().saturating_sub(self.scroll_offset());
-                let new_height = new_y;
-                cmp::min(self.height(), area.height.saturating_sub(new_height))
-            }
+    let height = match clips {
+        Clipping::Both => cmp::min(component.height(), area.height.saturating_sub(y)),
 
-            Clipping::Upper => cmp::min(
-                self.height(),
-                (self.height() + self.y_offset()).saturating_sub(self.scroll_offset()),
-            ),
-            Clipping::Lower => {
-                let new_y = self.y_offset() - self.scroll_offset();
-                let new_height = new_y;
-                cmp::min(self.height(), area.height.saturating_sub(new_height))
-            }
-            Clipping::None => self.height(),
-        };
+        Clipping::Upper => cmp::min(
+            component.height(),
+            (component.height() + component.y_offset()).saturating_sub(component.scroll_offset()),
+        ),
+        Clipping::Lower => cmp::min(component.height(), area.height.saturating_sub(y)),
+        Clipping::None => component.height(),
+    };
 
-        let area = Rect {
-            height,
-            y: area.y.saturating_add(y),
-            ..area
-        };
+    let area = Rect {
+        height,
+        y: area.y.saturating_add(y),
+        ..area
+    };
 
-        match kind {
-            TextNode::Paragraph => render_paragraph(area, buf, self, clips),
-            TextNode::Heading => render_heading(area, buf, self),
-            TextNode::List => render_list(area, buf, self, clips),
-            TextNode::CodeBlock => render_code_block(area, buf, self, clips),
-            TextNode::Table(widths, heights) => {
-                render_table(area, buf, self, clips, widths, heights);
-            }
-            TextNode::Quote => render_quote(area, buf, self, clips),
-            TextNode::LineBreak => (),
-            TextNode::HorizontalSeparator => render_horizontal_separator(area, buf),
-            TextNode::Image => todo!(),
-            TextNode::Footnote => (),
-            TextNode::DetailsSummary { folded, .. } => {
-                render_details_summary(area, buf, self, folded);
-            }
+    match kind {
+        TextNode::Paragraph => render_paragraph(area, buf, component, clips),
+        TextNode::Heading => render_heading(area, buf, component),
+        TextNode::List => render_list(area, buf, component, clips),
+        TextNode::CodeBlock => render_code_block(area, buf, component, clips),
+        TextNode::Table(widths, heights) => {
+            render_table(area, buf, component, clips, widths, heights);
         }
+        TextNode::Quote => render_quote(area, buf, component, clips),
+        TextNode::LineBreak => (),
+        TextNode::HorizontalSeparator => render_horizontal_separator(area, buf),
+        TextNode::Image => todo!(),
+        TextNode::Footnote => (),
+        TextNode::DetailsSummary { folded, .. } => {
+            render_details_summary(area, buf, component, folded);
+        }
+    }
+}
+
+/// The rows of `content` the clip keeps.
+fn visible_rows(
+    content: &[Vec<Word>],
+    height: u16,
+    y_offset: u16,
+    scroll_offset: u16,
+    clip: Clipping,
+) -> &[Vec<Word>] {
+    // Only the Both arm reads the offsets; the others clip on height alone.
+    let len = content.len();
+    match clip {
+        Clipping::Both => {
+            let top = scroll_offset.saturating_sub(y_offset) as usize;
+            &content[top.min(len)..(top + height as usize).min(len)]
+        }
+        Clipping::Upper => &content[len.saturating_sub(height as usize)..],
+        Clipping::Lower => &content[..(height as usize).min(len)],
+        Clipping::None => content,
     }
 }
 
@@ -277,42 +293,21 @@ fn build_table_lines(content: &[Vec<Word>], widths: &[u16], heights: &[u16]) -> 
     lines
 }
 
-fn render_quote(area: Rect, buf: &mut Buffer, component: TextComponent, clip: Clipping) {
-    let top = component
-        .scroll_offset()
-        .saturating_sub(component.y_offset());
-
-    let meta = component.meta_info().to_owned();
-
-    let mut content = component.content_owned();
-    let content = match clip {
-        Clipping::Both => {
-            content.drain(0..top as usize);
-            content.drain(area.height as usize..);
-            content
-        }
-        Clipping::Upper => {
-            let len = content.len();
-            let height = area.height;
-            let offset = len - height as usize;
-            let mut content = content;
-            content.drain(0..offset);
-            content
-        }
-        Clipping::Lower => {
-            let mut content = content;
-            content.drain(area.height as usize..);
-            content
-        }
-        Clipping::None => content,
-    };
+fn render_quote(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: Clipping) {
+    let content = visible_rows(
+        component.content(),
+        area.height,
+        component.y_offset(),
+        component.scroll_offset(),
+        clip,
+    );
 
     let lines = content
         .iter()
         .map(|c| Line::from(c.iter().map(style_word).collect::<Vec<_>>()))
         .collect::<Vec<_>>();
 
-    let bar_color = if let Some(meta) = meta.first() {
+    let bar_color = if let Some(meta) = component.meta_info().first() {
         meta.content()
             .split_whitespace()
             .next()
@@ -388,7 +383,7 @@ fn heading_line<'a>(mut content: Vec<Span<'a>>, indent: u8, style: HeadingStyle)
     if indent <= 3 { line.bold() } else { line }
 }
 
-fn render_heading(area: Rect, buf: &mut Buffer, component: TextComponent) {
+fn render_heading(area: Rect, buf: &mut Buffer, component: &TextComponent) {
     let indent = if let Some(meta) = component.meta_info().first() {
         match meta.kind() {
             WordType::MetaInfo(MetaData::HeadingLevel(e)) => e,
@@ -416,32 +411,14 @@ fn render_heading(area: Rect, buf: &mut Buffer, component: TextComponent) {
     paragraph.render(area, buf);
 }
 
-fn render_paragraph(area: Rect, buf: &mut Buffer, component: TextComponent, clip: Clipping) {
-    let top = component
-        .scroll_offset()
-        .saturating_sub(component.y_offset());
-    let mut content = component.content_owned();
-    let content = match clip {
-        Clipping::Both => {
-            content.drain(0..top as usize);
-            content.drain(area.height as usize..);
-            content
-        }
-        Clipping::Upper => {
-            let len = content.len();
-            let height = area.height;
-            let offset = len - height as usize;
-            let mut content = content;
-            content.drain(0..offset);
-            content
-        }
-        Clipping::Lower => {
-            let mut content = content;
-            content.drain(area.height as usize..);
-            content
-        }
-        Clipping::None => content,
-    };
+fn render_paragraph(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: Clipping) {
+    let content = visible_rows(
+        component.content(),
+        area.height,
+        component.y_offset(),
+        component.scroll_offset(),
+        clip,
+    );
 
     let lines = content
         .iter()
@@ -453,7 +430,7 @@ fn render_paragraph(area: Rect, buf: &mut Buffer, component: TextComponent, clip
     paragraph.render(area, buf);
 }
 
-fn render_details_summary(area: Rect, buf: &mut Buffer, component: TextComponent, folded: bool) {
+fn render_details_summary(area: Rect, buf: &mut Buffer, component: &TextComponent, folded: bool) {
     let focused = component.is_focused();
     let mut style = Style::default().add_modifier(Modifier::BOLD);
     if focused {
@@ -461,38 +438,20 @@ fn render_details_summary(area: Rect, buf: &mut Buffer, component: TextComponent
     }
     let marker = if folded { "▶ " } else { "▼ " };
     let mut spans: Vec<Span> = vec![Span::styled(marker, style)];
-    for word in component.content_owned().into_iter().flatten() {
+    for word in component.content().iter().flatten() {
         spans.push(Span::styled(word.content().to_string(), style));
     }
     Paragraph::new(Line::from(spans)).render(area, buf);
 }
 
-fn render_list(area: Rect, buf: &mut Buffer, component: TextComponent, clip: Clipping) {
-    let top = component
-        .scroll_offset()
-        .saturating_sub(component.y_offset());
-    let mut content = component.content_owned();
-    let content = match clip {
-        Clipping::Both => {
-            content.drain(0..top as usize);
-            content.drain(area.height as usize..);
-            content
-        }
-        Clipping::Upper => {
-            let len = content.len();
-            let height = area.height;
-            let offset = len - height as usize;
-            let mut content = content;
-            content.drain(0..offset);
-            content
-        }
-        Clipping::Lower => {
-            let mut content = content;
-            content.drain(area.height as usize..);
-            content
-        }
-        Clipping::None => content,
-    };
+fn render_list(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: Clipping) {
+    let content = visible_rows(
+        component.content(),
+        area.height,
+        component.y_offset(),
+        component.scroll_offset(),
+        clip,
+    );
     let content: Vec<ListItem<'_>> = content
         .iter()
         .map(|c| -> ListItem<'_> {
@@ -504,7 +463,7 @@ fn render_list(area: Rect, buf: &mut Buffer, component: TextComponent, clip: Cli
     list.render(area, buf);
 }
 
-fn render_code_block(area: Rect, buf: &mut Buffer, component: TextComponent, clip: Clipping) {
+fn render_code_block(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: Clipping) {
     let viewport = area;
     let h_scroll = component.h_scroll();
 
@@ -522,8 +481,15 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: TextComponent, cli
     } else {
         viewport.width.saturating_sub(1) as usize
     };
-    let rows: Vec<Vec<Word>> = component
-        .content()
+    // Clip vertically before slicing: a tall block should only pay for its visible rows.
+    let visible = visible_rows(
+        component.content(),
+        viewport.height,
+        component.y_offset(),
+        component.scroll_offset(),
+        clip,
+    );
+    let rows: Vec<Vec<Word>> = visible
         .iter()
         .map(|row| slice_words_from_row(row, h_scroll as usize, content_width))
         .collect();
@@ -544,25 +510,6 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: TextComponent, cli
             + 2,
         area.width,
     );
-
-    match clip {
-        Clipping::Both => {
-            let top = component.scroll_offset() - component.y_offset();
-            content.drain(0..top as usize);
-            content.drain(area.height as usize..);
-        }
-        Clipping::Upper => {
-            let len = content.len();
-            let height = area.height;
-            let offset = len - height as usize;
-            // panic!("offset: {}, height: {}, len: {}", offset, height, len);
-            content.drain(0..offset);
-        }
-        Clipping::Lower => {
-            content.drain(area.height as usize..);
-        }
-        Clipping::None => (),
-    }
 
     // The sideways-scroll hint lives on the block's bottom row. When the block
     // is taller than the viewport that row (the bottom padding) is scrolled out
@@ -729,7 +676,7 @@ fn take_display_columns(text: &str, n: usize) -> String {
 fn render_table(
     area: Rect,
     buf: &mut Buffer,
-    component: TextComponent,
+    component: &TextComponent,
     clip: Clipping,
     widths: Vec<u16>,
     heights: Vec<u16>,
@@ -841,13 +788,13 @@ mod tests {
         // Unfocused: the whole block uses the regular code background, on the
         // text row and on the padding row below it.
         let mut unfocused = Buffer::empty(area);
-        render_code_block(area, &mut unfocused, block(false), Clipping::None);
+        render_code_block(area, &mut unfocused, &block(false), Clipping::None);
         assert_eq!(unfocused[(0, 0)].bg, colors.code_block_bg_color);
         assert_eq!(unfocused[(5, 1)].bg, colors.code_block_bg_color);
 
         // Focused: the whole block uses the link-selection background.
         let mut focused = Buffer::empty(area);
-        render_code_block(area, &mut focused, block(true), Clipping::None);
+        render_code_block(area, &mut focused, &block(true), Clipping::None);
         assert_eq!(focused[(0, 0)].bg, colors.link_selected_bg_color);
         assert_eq!(focused[(5, 1)].bg, colors.link_selected_bg_color);
         // The word keeps its own foreground on the highlighted background.
@@ -932,7 +879,7 @@ mod tests {
         component.set_h_scroll(4);
 
         let mut buf = Buffer::empty(area);
-        render_code_block(area, &mut buf, component, Clipping::None);
+        render_code_block(area, &mut buf, &component, Clipping::None);
 
         // The block keeps its one-column left padding, and the row is sliced
         // from column 4, so "efgh" lands right after the padding.
@@ -961,7 +908,7 @@ mod tests {
         );
 
         let mut buf = Buffer::empty(Rect::new(0, 0, 30, 3));
-        render_code_block(area, &mut buf, component, Clipping::None);
+        render_code_block(area, &mut buf, &component, Clipping::None);
 
         let bottom_row_has_scrollbar =
             (0..area.width).any(|x| matches!(buf[(x, area.height - 1)].symbol(), "━" | "─"));
@@ -985,7 +932,7 @@ mod tests {
             )],
         );
         let mut narrow_buf = Buffer::empty(Rect::new(0, 0, 30, 3));
-        render_code_block(area, &mut narrow_buf, narrow, Clipping::None);
+        render_code_block(area, &mut narrow_buf, &narrow, Clipping::None);
         let narrow_has_scrollbar =
             (0..area.width).any(|x| matches!(narrow_buf[(x, area.height - 1)].symbol(), "━" | "─"));
         assert!(
@@ -1017,7 +964,7 @@ mod tests {
         let area = Rect::new(0, 0, 20, comp.height() as u16);
 
         let mut buf = Buffer::empty(area);
-        render_code_block(area, &mut buf, comp, Clipping::None);
+        render_code_block(area, &mut buf, &comp, Clipping::None);
 
         // The scrollbar lands on the block's bottom-padding row, leaving the
         // code row above it untouched.
@@ -1037,7 +984,7 @@ mod tests {
         let area = Rect::new(0, 0, 20, 5);
 
         let mut buf = Buffer::empty(area);
-        render_code_block(area, &mut buf, comp, Clipping::Lower);
+        render_code_block(area, &mut buf, &comp, Clipping::Lower);
 
         // The bottom row carries the scrollbar...
         assert!(has_scrollbar(&buf, area, area.height - 1));
@@ -1065,7 +1012,7 @@ mod tests {
         );
         // Buffer wider than the viewport so an overrun would be visible.
         let mut buf = Buffer::empty(Rect::new(0, 0, 30, 3));
-        render_code_block(area, &mut buf, component, Clipping::None);
+        render_code_block(area, &mut buf, &component, Clipping::None);
 
         let bg = color_config().code_block_bg_color;
         // The background fills the viewport...
