@@ -54,7 +54,8 @@ pub fn parse_markdown(name: Option<&str>, content: &str, width: u16) -> Componen
 
     let root_pair = root.into_iter().next().unwrap();
 
-    let children = parse_text(root_pair)
+    let lines = LineIndex::new(content);
+    let children = parse_text(root_pair, &lines)
         .children_owned()
         .into_iter()
         .dedup_by(|x, y| {
@@ -72,8 +73,33 @@ pub fn parse_markdown(name: Option<&str>, content: &str, width: u16) -> Componen
     root
 }
 
-fn parse_text(pair: Pair<'_, Rule>) -> ParseNode {
-    let first_line = pair.as_span().start_pos().line_col().0
+/// Byte offsets where each line starts. pest's `line_col()` rescans the whole
+/// document prefix per call; asking it per node made tree building quadratic.
+/// Only `\n` starts a line: a lone `\r` does not, matching `line_col`.
+struct LineIndex {
+    starts: Vec<usize>,
+}
+
+impl LineIndex {
+    fn new(content: &str) -> Self {
+        let mut starts = Vec::with_capacity(content.len() / 64 + 1);
+        starts.push(0);
+        for (i, b) in content.bytes().enumerate() {
+            if b == b'\n' {
+                starts.push(i + 1);
+            }
+        }
+        Self { starts }
+    }
+
+    /// The 1-based line number containing byte `offset`.
+    fn line_of(&self, offset: usize) -> usize {
+        self.starts.partition_point(|&start| start <= offset)
+    }
+}
+
+fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex) -> ParseNode {
+    let first_line = lines.line_of(pair.as_span().start())
         + pair
             .as_str()
             .lines()
@@ -95,15 +121,15 @@ fn parse_text(pair: Pair<'_, Rule>) -> ParseNode {
     }
     .replace('\r', "");
     let mut component = ParseNode::new_at_lines(pair.as_rule().into(), content, source_lines);
-    let children = parse_node_children(pair.into_inner());
+    let children = parse_node_children(pair.into_inner(), lines);
     component.add_children(children);
     component
 }
 
-fn parse_node_children(pair: Pairs<'_, Rule>) -> Vec<ParseNode> {
+fn parse_node_children(pair: Pairs<'_, Rule>, lines: &LineIndex) -> Vec<ParseNode> {
     let mut children = Vec::new();
     for inner_pair in pair {
-        children.push(parse_text(inner_pair));
+        children.push(parse_text(inner_pair, lines));
     }
     children
 }
@@ -895,6 +921,42 @@ impl From<Rule> for MdParseEnum {
 mod tests {
     use super::*;
     use crate::nodes::textcomponent::TextNode;
+
+    #[test]
+    fn source_lines_track_their_document_position() {
+        // Line numbers drive the editor jump and resume position.
+        let markdown = parse_markdown(None, "para one\n\npara two\n\npara three\n", 80);
+        let ranges: Vec<_> = markdown
+            .components()
+            .iter()
+            .map(|c| c.source_lines())
+            .collect();
+        assert_eq!(ranges, [1..2, 2..3, 3..4, 4..5, 5..6, 0..0]);
+
+        let markdown = parse_markdown(None, "\n\npara one\n", 80);
+        let ranges: Vec<_> = markdown
+            .components()
+            .iter()
+            .map(|c| c.source_lines())
+            .collect();
+        assert_eq!(ranges, [2..3, 3..4, 0..0]);
+
+        let markdown = parse_markdown(None, "para one\r\n\r\npara two\r\n", 80);
+        let ranges: Vec<_> = markdown
+            .components()
+            .iter()
+            .map(|c| c.source_lines())
+            .collect();
+        assert_eq!(ranges, [1..2, 2..3, 3..4, 0..0]);
+
+        let markdown = parse_markdown(None, "# Head\n\nbody\n\n- a\n- b\n", 80);
+        let ranges: Vec<_> = markdown
+            .components()
+            .iter()
+            .map(|c| c.source_lines())
+            .collect();
+        assert_eq!(ranges, [1..2, 2..3, 3..4, 4..5, 5..7, 0..0]);
+    }
 
     #[test]
     fn crlf_words_carry_no_carriage_returns() {
