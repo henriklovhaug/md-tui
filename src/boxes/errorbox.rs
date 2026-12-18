@@ -66,8 +66,6 @@ mod tests {
 
     #[test]
     fn a_multiline_message_is_tall_enough_to_avoid_clipping() {
-        // Ten short lines: the old `len / 30 + 4` estimate gave a box far
-        // shorter than the ten rows this renders to, clipping the message.
         let message = (0..10)
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()

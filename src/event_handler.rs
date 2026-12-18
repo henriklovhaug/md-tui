@@ -2560,7 +2560,7 @@ mod tests {
         markdown.set_scroll(app.vertical_scroll);
         let mut watcher = test_watcher();
 
-        // `h`/`l` no longer page at all over plain text.
+        // Over plain text, `h`/`l` do not page.
         handle_keyboard_input(
             KeyCode::Char('l'),
             &mut app,
@@ -2571,7 +2571,6 @@ mod tests {
         );
         assert_eq!(app.vertical_scroll, 0, "'l' must not half-page down");
 
-        // The configured half-page keys still do.
         handle_keyboard_input(
             KeyCode::Char(KEY_CONFIG.half_page_down),
             &mut app,

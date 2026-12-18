@@ -1,6 +1,6 @@
-use std::{collections::VecDeque, path::Path, sync::mpsc::Sender};
+use std::{path::Path, sync::mpsc::Sender};
 
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::WalkBuilder;
 use itertools::Itertools;
 use strsim::damerau_levenshtein;
 
@@ -10,116 +10,36 @@ use crate::{
     util::general::GENERAL_CONFIG,
 };
 
-/// Gitignore matcher backed by the `ignore` crate, giving real gitignore glob
-/// semantics (anchoring, `**`, character classes, negation) instead of the old
-/// fuzzy substring match.
-struct GitignoreMatcher {
-    builder: GitignoreBuilder,
-    gitignore: Gitignore,
-    enabled: bool,
-}
-
-impl GitignoreMatcher {
-    fn new(root: &Path, enabled: bool) -> Self {
-        let mut builder = GitignoreBuilder::new(root);
-        let mut gitignore = Gitignore::empty();
-        if enabled {
-            let _ = builder.add(root.join(".gitignore"));
-            gitignore = Self::build(&builder);
-        }
-        Self {
-            builder,
-            gitignore,
-            enabled,
-        }
-    }
-
-    fn build(builder: &GitignoreBuilder) -> Gitignore {
-        builder.build().unwrap_or_else(|_| Gitignore::empty())
-    }
-
-    /// Fold a nested `.gitignore` discovered during traversal into the matcher.
-    fn add_file(&mut self, path: &Path) {
-        if !self.enabled {
-            return;
-        }
-        let _ = self.builder.add(path);
-        self.gitignore = Self::build(&self.builder);
-    }
-
-    /// Whether `path` (as a file or directory) is ignored by the rules.
-    fn is_ignore(&self, path: &Path, is_dir: bool) -> bool {
-        self.enabled && self.gitignore.matched(path, is_dir).is_ignore()
-    }
-}
-
 /// Walk the tree rooted at `root`, calling `visit` for every markdown file
 /// found. `visit` returns `false` to stop the walk early. Gitignored files and
-/// directories are skipped (when `enabled`), and symlink cycles are avoided.
+/// directories are skipped (when `enabled`), with nested `.gitignore` files
+/// applying only to their own subtree; symlink loops are skipped.
 fn walk_markdown_files(root: &Path, enabled: bool, mut visit: impl FnMut(&Path) -> bool) {
-    let mut matcher = GitignoreMatcher::new(root, enabled);
-    let mut stack = VecDeque::new();
-    // Guards against symlink cycles.
-    let mut visited = std::collections::HashSet::new();
+    let walk = WalkBuilder::new(root)
+        .git_ignore(enabled)
+        .git_global(false)
+        .git_exclude(false)
+        .ignore(false)
+        .require_git(false)
+        .parents(false)
+        .hidden(false)
+        .follow_links(true)
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .build();
 
-    let root = root.to_path_buf();
-    if let Ok(canonical) = root.canonicalize() {
-        visited.insert(canonical);
-    }
-    stack.push_back(root);
-
-    while let Some(dir) = stack.pop_front() {
-        let entries = if let Ok(entries) = std::fs::read_dir(&dir) {
-            entries
-                .into_iter()
-                .sorted_unstable_by(|a, b| {
-                    let a = if let Ok(a) = a {
-                        a
-                    } else {
-                        return std::cmp::Ordering::Equal;
-                    };
-                    let b = if let Ok(b) = b {
-                        b
-                    } else {
-                        return std::cmp::Ordering::Equal;
-                    };
-                    a.path().cmp(&b.path())
-                })
-                .collect::<Vec<_>>()
-        } else {
+    for entry in walk {
+        let Ok(entry) = entry else {
             continue;
         };
-
-        for entry in entries {
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let path = entry.path();
-            if path.is_dir() {
-                // Skip directories the gitignore rules exclude, and only descend
-                // into each directory once (cycle safety).
-                if matcher.is_ignore(&path, true) {
-                    continue;
-                }
-                if let Ok(canonical) = path.canonicalize()
-                    && visited.insert(canonical)
-                {
-                    stack.push_back(path);
-                }
-            } else if path.extension().unwrap_or_default() == "md" {
-                if matcher.is_ignore(&path, false) {
-                    continue;
-                }
-                if !visit(&path) {
-                    return;
-                }
-            } else if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name == ".gitignore")
-            {
-                matcher.add_file(&path);
-            }
+        if !entry
+            .file_type()
+            .is_some_and(|file_type| file_type.is_file())
+            || entry.path().extension().unwrap_or_default() != "md"
+        {
+            continue;
+        }
+        if !visit(entry.path()) {
+            return;
         }
     }
 }
@@ -343,7 +263,8 @@ pub fn compare_heading(link_header: &str, header: &[Vec<Word>]) -> bool {
         .skip_while(|c| *c == '-')
         .collect();
 
-    link_header == header
+    // GitHub anchors are case-insensitive.
+    link_header.to_lowercase() == header
 }
 
 #[cfg(test)]
@@ -358,6 +279,28 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn nested_gitignore_rules_stay_in_their_subtree() {
+        // A nested `.gitignore` must not apply its rules to sibling subtrees.
+        let dir = std::env::temp_dir().join(format!("mdt-gitignore-{}", std::process::id()));
+        let aaa = dir.join("aaa");
+        let zzz = dir.join("zzz");
+        std::fs::create_dir_all(&aaa).expect("mkdir aaa");
+        std::fs::create_dir_all(&zzz).expect("mkdir zzz");
+        std::fs::write(aaa.join(".gitignore"), "*.md\n").expect("write aaa gitignore");
+        std::fs::write(aaa.join("x.md"), "x").expect("write x");
+        std::fs::write(zzz.join("y.md"), "y").expect("write y");
+
+        let mut found = Vec::new();
+        walk_markdown_files(&dir, true, |path| {
+            found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            true
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(found, vec!["y.md".to_string()]);
+    }
 
     #[test]
     fn test_find() {
@@ -693,9 +636,6 @@ your markdown notes, or opening external links from someones README.
 
     #[test]
     fn gitignore_pattern_matches_exact_name_not_substring() {
-        // The old fuzzy matcher treated the pattern "temp" as a substring and
-        // wrongly ignored "temp.md" and "template.md". A real gitignore only
-        // matches something named exactly "temp".
         let found = collect_markdown_files(&["temp.md", "template.md", "other.md"], "temp\n");
         assert_eq!(found, vec!["other.md", "temp.md", "template.md"]);
     }
