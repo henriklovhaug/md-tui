@@ -81,7 +81,11 @@ fn frame_render(c: &mut Criterion) {
                                 {
                                     continue;
                                 }
-                                f.render_widget(black_box(comp.clone()), area);
+                                md_tui::pages::markdown_renderer::render_text_component(
+                                    comp,
+                                    area,
+                                    f.buffer_mut(),
+                                );
                             }
                         }
                     })

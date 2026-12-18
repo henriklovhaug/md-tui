@@ -12,6 +12,7 @@ use std::{
 use md_tui::nodes::root::{Component, ComponentRoot, heading_at_offset};
 use md_tui::nodes::textcomponent::TextNode;
 use md_tui::pages::file_explorer::{FileTree, MdFile};
+use md_tui::pages::markdown_renderer::render_text_component;
 use md_tui::parser::parse_markdown;
 use md_tui::resume::ResumeCache;
 use md_tui::search::find_md_files_channel;
@@ -747,7 +748,7 @@ fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
                     continue;
                 }
 
-                f.render_widget(comp.clone(), text_area);
+                render_text_component(comp, text_area, f.buffer_mut());
             }
             Component::Image(img) => {
                 if img.y_offset().saturating_sub(img.scroll_offset()) >= text_area.height

@@ -5,6 +5,7 @@ use crossterm::terminal;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
 
 use md_tui::nodes::root::{Component, ComponentRoot};
+use md_tui::pages::markdown_renderer::render_text_component;
 use md_tui::parser;
 
 use ratatui::backend::CrosstermBackend;
@@ -95,7 +96,7 @@ impl App {
                         continue;
                     }
 
-                    frame.render_widget(comp.clone(), area);
+                    render_text_component(comp, area, frame.buffer_mut());
                 }
             }
         }

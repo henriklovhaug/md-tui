@@ -242,11 +242,6 @@ impl TextComponent {
     }
 
     #[must_use]
-    pub fn content_owned(self) -> Vec<Vec<Word>> {
-        self.content
-    }
-
-    #[must_use]
     pub fn meta_info(&self) -> &Vec<Word> {
         &self.meta_info
     }

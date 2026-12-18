@@ -1367,12 +1367,14 @@ Last.
 
     /// The row the document shows `text` on, rendered as `mdt` draws it with no scroll.
     fn row_showing(markdown: &mut ComponentRoot, text: &str) -> u16 {
-        use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+        use ratatui::{buffer::Buffer, layout::Rect};
+
+        use crate::pages::markdown_renderer::render_text_component;
         markdown.set_scroll(0);
         let area = Rect::new(0, 0, 80, markdown.height());
         let mut buffer = Buffer::empty(area);
         for component in markdown.components() {
-            component.clone().render(area, &mut buffer);
+            render_text_component(component, area, &mut buffer);
         }
         (0..area.height)
             .find(|&row| {
