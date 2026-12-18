@@ -83,8 +83,15 @@ fn parse_text(pair: Pair<'_, Rule>) -> ParseNode {
     // \r has no semantic use and would garble terminal output.
     let content = if pair.as_rule() == Rule::code_line {
         pair.as_str().replace('\t', "    ")
-    } else {
+    } else if pair.as_rule() == Rule::hard_break {
+        String::new()
+    } else if matches!(
+        pair.as_rule(),
+        Rule::indented_code_line | Rule::indented_code_newline
+    ) {
         pair.as_str().replace('\n', " ")
+    } else {
+        inline_content(pair.as_str())
     }
     .replace('\r', "");
     let mut component = ParseNode::new_at_lines(pair.as_rule().into(), content, source_lines);
@@ -99,6 +106,30 @@ fn parse_node_children(pair: Pairs<'_, Rule>) -> Vec<ParseNode> {
         children.push(parse_text(inner_pair));
     }
     children
+}
+
+/// Whitespace around a newline marks the break, not content: a trailing run
+/// before the newline collapses, and the break itself becomes one space.
+fn inline_content(raw: &str) -> String {
+    let mut content = String::with_capacity(raw.len());
+    let mut after_break = false;
+    for c in raw.chars() {
+        match c {
+            '\n' => {
+                while content.ends_with([' ', '\t', '\r']) {
+                    content.pop();
+                }
+                content.push(' ');
+                after_break = true;
+            }
+            ' ' | '\t' if after_break => {}
+            _ => {
+                after_break = false;
+                content.push(c);
+            }
+        }
+    }
+    content
 }
 
 fn node_to_component(root: ParseRoot, width: u16) -> ComponentRoot {
@@ -726,6 +757,7 @@ pub enum MdParseEnum {
     Digit,
     FootnoteRef,
     Footnote,
+    HardBreak,
     Heading,
     HorizontalSeparator,
     Image,
@@ -789,6 +821,7 @@ impl From<Rule> for MdParseEnum {
                 Self::CodeBlockStrSpaceIndented
             }
             Rule::sentence | Rule::t_sentence | Rule::footnote_sentence => Self::Sentence,
+            Rule::hard_break => Self::HardBreak,
             Rule::table_cell | Rule::table_body_cell => Self::TableCell,
             Rule::table_separator => Self::TableSeparator,
             Rule::u_list => Self::UnorderedList,
@@ -939,6 +972,91 @@ mod tests {
             .iter()
             .map(|c| c.kind())
             .collect()
+    }
+
+    #[test]
+    fn double_space_breaks_the_line_within_a_list_item() {
+        // Two trailing spaces are a hard line break: the continuation line
+        // belongs to the same bullet, on its own row. A bare newline is a soft
+        // break and joins into the bullet with a space.
+        let md =
+            "- I did this  \n  => This is the outcome\n- I did that\n  => That is the outcome\n";
+        let root = parse_markdown(None, md, 80);
+        let comps = root.components();
+        let kinds = component_kinds(md);
+        assert!(
+            kinds
+                .iter()
+                .all(|k| matches!(k, TextNode::List | TextNode::LineBreak)),
+            "no paragraph may appear between the list items, got {kinds:?}"
+        );
+        let items: Vec<_> = comps
+            .iter()
+            .filter(|c| c.kind() == TextNode::List)
+            .collect();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].content_as_lines(),
+            [
+                "• I did this",
+                "  => This is the outcome",
+                "• I did that => That is the outcome",
+            ],
+            "the hard break splits the first bullet, the soft break joins the second"
+        );
+    }
+
+    #[test]
+    fn double_space_breaks_the_line_in_a_paragraph() {
+        let md = "first line  \nsecond line\n";
+        let root = parse_markdown(None, md, 80);
+        let comps = root.components();
+        let paragraphs: Vec<_> = comps
+            .iter()
+            .filter(|c| c.kind() == TextNode::Paragraph)
+            .collect();
+        assert_eq!(
+            paragraphs.len(),
+            1,
+            "a hard break must not split the paragraph"
+        );
+        assert_eq!(
+            paragraphs[0].content_as_lines(),
+            ["first line", "second line"]
+        );
+    }
+
+    #[test]
+    fn a_single_trailing_space_joins_as_a_soft_break() {
+        // One trailing space is not a hard break: the lines join into one
+        // paragraph with a single space, as GitHub renders them.
+        let md = "first line \nsecond line\n";
+        let root = parse_markdown(None, md, 80);
+        let comps = root.components();
+        let paragraphs: Vec<_> = comps
+            .iter()
+            .filter(|c| c.kind() == TextNode::Paragraph)
+            .collect();
+        assert_eq!(
+            paragraphs.len(),
+            1,
+            "a trailing space must not split the paragraph"
+        );
+        assert_eq!(paragraphs[0].content_as_lines(), ["first line second line"]);
+    }
+
+    #[test]
+    fn a_trailing_hard_break_adds_no_blank_row() {
+        let md = "- item  \n";
+        let root = parse_markdown(None, md, 80);
+        let comps = root.components();
+        let items: Vec<_> = comps
+            .iter()
+            .filter(|c| c.kind() == TextNode::List)
+            .collect();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].content_as_lines(), ["• item"]);
+        assert_eq!(items[0].height(), 1);
     }
 
     #[test]
