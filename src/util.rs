@@ -16,9 +16,6 @@ pub mod keys;
 pub mod themes;
 
 /// Copy `text` to the system clipboard.
-///
-/// Returns `Err` with a human-readable message if the clipboard is unavailable
-/// (e.g. a headless environment) or the write fails.
 pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))?;
@@ -59,6 +56,10 @@ impl From<JumpHistory> for Mode {
 #[derive(Default, Clone)]
 pub struct App {
     pub vertical_scroll: u16,
+    /// Sideways scroll offset of a code block wider than the viewport.
+    pub horizontal_scroll: u16,
+    /// `y_offset` of the code block `horizontal_scroll` targets in the global view.
+    pub horizontal_scroll_target: Option<u16>,
     width: u16,
     pub selected: bool,
     pub select_index: usize,
@@ -100,6 +101,8 @@ pub struct Placement {
 impl App {
     pub fn reset(&mut self) {
         self.vertical_scroll = 0;
+        self.horizontal_scroll = 0;
+        self.horizontal_scroll_target = None;
         self.selected = false;
         self.select_index = 0;
         self.details_selected = false;
@@ -113,6 +116,8 @@ impl App {
         self.heading_index = 0;
         self.boxes = Boxes::None;
         self.help_box.close();
+        // Keeps a stale view-mode query from leaking into the file tree's search.
+        self.search_box.clear();
     }
 
     /// Blank rows drawn above the document so a placed line near its top reaches its screen row.
@@ -121,8 +126,7 @@ impl App {
         self.placement.map_or(0, |placed| placed.lead)
     }
 
-    /// The viewport height whose middle row is the screen's middle row once `lead` blank rows
-    /// push the document down; positions saved or opened in the editor use it.
+    /// Viewport height that centers content once `lead` blank rows push the document down.
     #[must_use]
     pub fn position_height(&self, height: u16) -> u16 {
         height.saturating_sub(self.lead().saturating_mul(2))
@@ -218,4 +222,19 @@ fn test_jump_history() {
     assert_eq!(jump_history.pop(), Jump::FileTree);
     assert_eq!(jump_history.pop(), Jump::FileTree);
     assert_eq!(jump_history.pop(), Jump::FileTree);
+}
+
+#[cfg(test)]
+#[test]
+fn reset_clears_a_stale_search_query() {
+    // A stale query would leak into the file tree's live filter.
+    let mut app = App::default();
+    for c in "stale".chars() {
+        app.search_box.insert(c);
+    }
+    assert_eq!(app.search_box.content_str(), "stale");
+
+    app.reset();
+
+    assert_eq!(app.search_box.content_str(), "");
 }

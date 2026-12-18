@@ -10,6 +10,7 @@ use std::{
 };
 
 use md_tui::nodes::root::{Component, ComponentRoot, heading_at_offset};
+use md_tui::nodes::textcomponent::TextNode;
 use md_tui::pages::file_explorer::{FileTree, MdFile};
 use md_tui::parser::parse_markdown;
 use md_tui::resume::ResumeCache;
@@ -151,6 +152,10 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
                     app.details_selected = false;
                     app.annotation_selected = false;
                     app.code_selected = false;
+                    // The reloaded layout may have shifted, so a sideways-scroll
+                    // target keyed to the old `y_offset` is stale too.
+                    app.horizontal_scroll = 0;
+                    app.horizontal_scroll_target = None;
                     app.vertical_scroll = cmp::min(
                         app.vertical_scroll,
                         markdown.height().saturating_sub(height / 2),
@@ -183,6 +188,14 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
                 last_drawn_height,
                 height,
             );
+            // The reflowed document has no selection: clear stale state so
+            // later keys can't act on a component that no longer exists.
+            app.selected = false;
+            app.details_selected = false;
+            app.annotation_selected = false;
+            app.code_selected = false;
+            app.horizontal_scroll = 0;
+            app.horizontal_scroll_target = None;
             keep_placement(&mut app, &markdown, height);
         }
 
@@ -706,9 +719,25 @@ fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
         render_path_header(f, x, area.width, &header_path);
     }
 
+    // In a selection mode the sideways-scroll offset belongs to the focused
+    // block; in the global view it belongs to the block `h`/`l` last targeted.
+    let selection_active =
+        app.selected || app.details_selected || app.annotation_selected || app.code_selected;
+
     for child in markdown.children_mut() {
         match child {
             Component::TextComponent(comp) => {
+                // Only the block being scrolled sideways uses the horizontal
+                // scroll offset; clear it on every other block so a stale offset
+                // can't linger.
+                if comp.kind() == TextNode::CodeBlock {
+                    let scrolled = if selection_active {
+                        comp.is_focused()
+                    } else {
+                        app.horizontal_scroll_target == Some(comp.y_offset())
+                    };
+                    comp.set_h_scroll(if scrolled { app.horizontal_scroll } else { 0 });
+                }
                 if comp.is_hidden() {
                     continue;
                 }

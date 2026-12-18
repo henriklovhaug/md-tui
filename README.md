@@ -28,6 +28,7 @@ files. It focuses on keyboard navigation and functional link navigation.
 - File tree for browsing Markdown files
 - Search and link selection modes
 - Copy links, annotations, and code to the system clipboard
+- Sideways scrolling for code blocks wider than the window (`h`/`l` or `<Left>`/`<Right>`)
 - Optional image rendering, depending on terminal support
 
 ## Installation
@@ -64,15 +65,17 @@ for configuration options.
 | ---------------- | ----------------------------------------------------------------- |
 | `j` or `<Down>`  | Scroll down                                                       |
 | `k` or `<Up>`    | Scroll up                                                         |
-| `h`              | Go up half a page                                                 |
-| `l`              | Go down half a page                                               |
+| `h`              | Scroll a wide code block in view to the left                      |
+| `l`              | Scroll a wide code block in view to the right                     |
 | `d` or `<Right>` | Scroll one page down                                              |
 | `u` or `<Left>`  | Scroll one page up                                                |
+| `p`              | Scroll half a page down                                           |
+| `P`              | Scroll half a page up                                             |
 | `f` or `/`       | Search                                                            |
 | `n` or `N`       | Jump to next or previous search result                            |
 | `s` or `S`       | Enter select link mode. Different selection strategy              |
 | `D`              | Enter select details mode. Cycle through `<details>` blocks       |
-| `x`              | Enter select code mode. Cycle through code blocks and inline code |
+| `x`              | Enter select code mode. Cycle code, <Left>/<Right> scroll blocks |
 | `X`              | Enter select code mode. Cycle through code blocks only            |
 | `K`              | Hover. Preview link targets without following them                |
 | `y`              | Copy selected link, annotation, or code at the cursor             |
@@ -139,8 +142,10 @@ up = 'k'
 down = 'j'
 page_up = 'u'
 page_down = 'd'
-half_page_down = 'l'
-half_page_up = 'h'
+# Half-page scrolling. `h`/`l` instead scroll a wide code block in view
+# sideways; these move by half a page.
+half_page_down = 'p'
+half_page_up = 'P'
 top = 'g'
 bottom = 'G'
 search = 'f'
@@ -155,6 +160,7 @@ select_details = 'D'
 # Select CriticMarkup annotations. Press <Enter> to read the selected comment.
 select_annotation = 'c'
 # Select code blocks and inline code spans. Press <Enter> to copy.
+# <Left>/<Right> scroll a selected block that is wider than the window.
 select_code = 'x'
 # Select code blocks only.
 select_code_blocks = 'X'
