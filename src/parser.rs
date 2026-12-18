@@ -80,11 +80,13 @@ fn parse_text(pair: Pair<'_, Rule>) -> ParseNode {
             .take_while(|line| line.trim().is_empty())
             .count();
     let source_lines = first_line..first_line + pair.as_str().trim().lines().count().max(1);
+    // \r has no semantic use and would garble terminal output.
     let content = if pair.as_rule() == Rule::code_line {
-        pair.as_str().replace('\t', "    ").replace('\r', "")
+        pair.as_str().replace('\t', "    ")
     } else {
         pair.as_str().replace('\n', " ")
-    };
+    }
+    .replace('\r', "");
     let mut component = ParseNode::new_at_lines(pair.as_rule().into(), content, source_lines);
     let children = parse_node_children(pair.into_inner());
     component.add_children(children);
@@ -103,25 +105,25 @@ fn node_to_component(root: ParseRoot, width: u16) -> ComponentRoot {
     let mut children = Vec::new();
     let name = root.file_name().clone();
     for component in root.children_owned() {
-        children.extend(parse_components(component, width));
+        children.extend(parse_components(component, width, name.as_deref()));
     }
 
     ComponentRoot::new(name, children)
 }
 
-fn parse_components(parse_node: ParseNode, width: u16) -> Vec<Component> {
+fn parse_components(parse_node: ParseNode, width: u16, doc: Option<&str>) -> Vec<Component> {
     if parse_node.kind() == MdParseEnum::Details {
-        return parse_details(parse_node, width);
+        return parse_details(parse_node, width, doc);
     }
     let source_lines = parse_node.source_lines();
-    let mut component = parse_component(parse_node, width);
+    let mut component = parse_component(parse_node, width, doc);
     if let Component::TextComponent(text) = &mut component {
         text.set_source_lines(source_lines);
     }
     vec![component]
 }
 
-fn parse_details(parse_node: ParseNode, width: u16) -> Vec<Component> {
+fn parse_details(parse_node: ParseNode, width: u16, doc: Option<&str>) -> Vec<Component> {
     let mut summary_lines = parse_node.source_lines().start..parse_node.source_lines().start + 1;
     let mut header_text = String::from("Details");
     let mut body_components: Vec<Component> = Vec::new();
@@ -146,11 +148,11 @@ fn parse_details(parse_node: ParseNode, width: u16) -> Vec<Component> {
             }
             MdParseEnum::DetailsBody => {
                 for body_child in child.children_owned() {
-                    body_components.extend(parse_components(body_child, width));
+                    body_components.extend(parse_components(body_child, width, doc));
                 }
             }
             _ => {
-                body_components.extend(parse_components(child, width));
+                body_components.extend(parse_components(child, width, doc));
             }
         }
     }
@@ -180,6 +182,17 @@ fn is_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
+/// Resolve relative image paths against the document's directory, like links.
+fn resolve_image_path(doc: Option<&str>, path: &str) -> String {
+    if std::path::Path::new(path).is_absolute() {
+        return path.to_string();
+    }
+    match doc.and_then(|file| std::path::Path::new(file).parent()) {
+        Some(dir) => dir.join(path).to_string_lossy().into_owned(),
+        None => path.to_string(),
+    }
+}
+
 fn is_critic_content(kind: MdParseEnum) -> bool {
     matches!(
         kind,
@@ -189,7 +202,7 @@ fn is_critic_content(kind: MdParseEnum) -> bool {
     )
 }
 
-fn parse_component(parse_node: ParseNode, width: u16) -> Component {
+fn parse_component(parse_node: ParseNode, width: u16, doc: Option<&str>) -> Component {
     match parse_node.kind() {
         MdParseEnum::Image => {
             let leaf_nodes = get_leaf_nodes(parse_node);
@@ -215,7 +228,8 @@ fn parse_component(parse_node: ParseNode, width: u16) -> Component {
                         image = None;
                     }
                 } else {
-                    image = ImageReader::open(node.content())
+                    let resolved = resolve_image_path(doc, node.content());
+                    image = ImageReader::open(&resolved)
                         .ok()
                         .and_then(|r| r.decode().ok());
                 }
@@ -848,6 +862,76 @@ impl From<Rule> for MdParseEnum {
 mod tests {
     use super::*;
     use crate::nodes::textcomponent::TextNode;
+
+    #[test]
+    fn crlf_words_carry_no_carriage_returns() {
+        // A stray \r garbles terminal output and skews layout math.
+        let markdown = parse_markdown(None, "foo\r\nbar\r\n\r\n# Headér\r\n", 60);
+        for word in markdown.words() {
+            assert!(
+                !word.content().contains('\r'),
+                "word {:?} kept a carriage return",
+                word.content()
+            );
+        }
+    }
+
+    #[test]
+    fn image_paths_resolve_relative_to_the_document() {
+        // Images resolve like links: against the document's directory.
+        let dir = std::env::temp_dir().join(format!("mdt-image-{}", std::process::id()));
+        let notes = dir.join("notes");
+        std::fs::create_dir_all(&notes).expect("create notes dir");
+        image::DynamicImage::new_rgba8(2, 2)
+            .save_with_format(notes.join("img.png"), image::ImageFormat::Png)
+            .expect("write png");
+        std::fs::write(notes.join("doc.md"), "![alt](img.png)\n").expect("write doc");
+
+        let doc = notes.join("doc.md");
+        let markdown = parse_markdown(
+            Some(doc.to_str().expect("utf-8 path")),
+            "![alt](img.png)\n",
+            60,
+        );
+        let found = markdown
+            .children()
+            .iter()
+            .any(|c| matches!(c, Component::Image(_)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(found, "an image next to the document was not found");
+    }
+
+    #[test]
+    fn highlighted_code_blocks_keep_their_last_line() {
+        // Regression: multi-byte endings dropped the final line.
+        let md = "```yaml\nkey: first line\n  second line é\n```\n";
+        let markdown = parse_markdown(None, md, 60);
+        let code = markdown
+            .components()
+            .into_iter()
+            .find(|component| component.kind() == TextNode::CodeBlock)
+            .expect("code block");
+        let rendered = code.content_as_lines().join("\n");
+        assert!(
+            rendered.contains("second line é"),
+            "the last line of the code block was dropped: {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn lists_with_decreasing_indentation_do_not_panic() {
+        // Regression: decreasing indents emptied the counter stack.
+        let md = "    1. deep\n  2. mid\n3. shallow\n";
+        let markdown = parse_markdown(None, md, 60);
+        assert!(
+            markdown
+                .components()
+                .iter()
+                .any(|component| component.kind() == TextNode::List),
+            "the list should survive parsing"
+        );
+    }
 
     fn component_kinds(md: &str) -> Vec<TextNode> {
         parse_markdown(None, md, 80)

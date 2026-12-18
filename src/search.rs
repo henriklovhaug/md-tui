@@ -343,7 +343,8 @@ pub fn compare_heading(link_header: &str, header: &[Vec<Word>]) -> bool {
         .skip_while(|c| *c == '-')
         .collect();
 
-    link_header == header
+    // GitHub anchors are case-insensitive.
+    link_header.to_lowercase() == header
 }
 
 #[cfg(test)]

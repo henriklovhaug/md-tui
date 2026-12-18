@@ -941,21 +941,20 @@ fn transform_codeblock(component: &mut TextComponent) {
             for word in new_content {
                 if word.content().contains('\n') {
                     let mut start = 0;
-                    let mut end;
                     for (i, c) in word.content().char_indices() {
                         if c == '\n' {
-                            end = i;
                             let new_word =
-                                Word::new(word.content()[start..end].to_string(), word.kind());
+                                Word::new(word.content()[start..i].to_string(), word.kind());
                             inner_content.push(new_word);
                             start = i + 1;
                             final_content.push(inner_content);
                             inner_content = Vec::new();
-                        } else if i == word.content().len() - 1 {
-                            let new_word =
-                                Word::new(word.content()[start..].to_string(), word.kind());
-                            inner_content.push(new_word);
                         }
+                    }
+                    // The loop emits only on newlines; flush what remains.
+                    if start < word.content().len() {
+                        let new_word = Word::new(word.content()[start..].to_string(), word.kind());
+                        inner_content.push(new_word);
                     }
                 } else {
                     inner_content.push(word);
@@ -1098,7 +1097,10 @@ fn transform_list_with_width(component: &mut TextComponent, width: u16) {
                             max_stack_len += 1;
                         }
                         cmp::Ordering::Greater => {
-                            o_list_counter_stack.pop();
+                            // Guard: decreasing indents must not empty the stack.
+                            if o_list_counter_stack.len() > 1 {
+                                o_list_counter_stack.pop();
+                            }
                         }
                         cmp::Ordering::Equal => (),
                     }

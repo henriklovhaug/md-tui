@@ -895,6 +895,16 @@ mod heading_tests {
         }
         assert_eq!(markdown.headings().len(), 1);
     }
+
+    #[test]
+    fn internal_heading_links_match_case_insensitively() {
+        // GitHub anchors are case-insensitive.
+        let markdown = parse_markdown(None, "## Some Heading\n\nBody.\n", 50);
+        assert!(
+            markdown.heading_offset("#Some-Heading").is_ok(),
+            "an internal link differing only in case should find the heading"
+        );
+    }
 }
 
 #[cfg(test)]
