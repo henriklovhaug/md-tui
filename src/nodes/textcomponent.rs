@@ -764,7 +764,23 @@ pub(crate) fn word_wrapping<'a>(
     let mut lines = Vec::new();
     let mut line = Vec::new();
     let mut line_len = 0;
+    let mut after_break = false;
     for word in words {
+        if word.kind() == WordType::HardBreak {
+            if !line.is_empty() {
+                lines.push(line);
+                line = Vec::new();
+                line_len = 0;
+            }
+            after_break = true;
+            continue;
+        }
+        // A forced break already started a fresh row; a separator space after
+        // it would add a leading space to the content.
+        if after_break && word.content().trim().is_empty() {
+            continue;
+        }
+        after_break = false;
         let word_len = display_width(word.content());
         if line_len + word_len <= width {
             line_len += word_len;
@@ -1083,7 +1099,26 @@ fn transform_list_with_width(component: &mut TextComponent, width: u16) {
     let mut indent = 0;
     let mut extra_indent = 0;
     let mut tmp = indent;
+    let mut after_break = false;
     for word in component.content.iter_mut().flatten() {
+        if word.kind() == WordType::HardBreak {
+            if !line.is_empty() {
+                lines.push(line);
+            }
+            line = vec![Word::new(
+                " ".repeat(indent + 2 + extra_indent),
+                WordType::Normal,
+            )];
+            len = display_width(line[0].content());
+            after_break = true;
+            continue;
+        }
+        // A forced break already started a fresh row; a separator space after
+        // it would add a leading space to the content.
+        if after_break && word.content().trim().is_empty() {
+            continue;
+        }
+        after_break = false;
         let word_len = display_width(word.content());
         if word_len + len < width as usize && word.kind() != WordType::ListMarker {
             len += word_len;
@@ -1144,8 +1179,8 @@ fn transform_list_with_width(component: &mut TextComponent, width: u16) {
         }
     }
     lines.push(line);
-    // Remove empty lines
-    lines.retain(|l| l.iter().any(|c| c.content() != ""));
+    // Drop blank rows; a trailing hard break leaves an indent-only row.
+    lines.retain(|l| l.iter().any(|c| !c.content().trim().is_empty()));
 
     // Find out if there are ordered indexes longer than 3 chars. F.ex. `1. ` is three chars, but `10. ` is four chars.
     // To align the list on the same column, we need to find the longest index and add the difference to the shorter indexes.

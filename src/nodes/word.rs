@@ -29,6 +29,7 @@ pub enum WordType {
     Footnote,
     FootnoteData,
     FootnoteInline,
+    HardBreak,
     Italic,
     Link,
     LinkData,
@@ -61,6 +62,7 @@ impl From<MdParseEnum> for WordType {
             MdParseEnum::Link | MdParseEnum::WikiLink | MdParseEnum::InlineLink => WordType::Link,
             MdParseEnum::BoldItalic => WordType::BoldItalic,
             MdParseEnum::Digit => WordType::ListMarker,
+            MdParseEnum::HardBreak => WordType::HardBreak,
             MdParseEnum::Paragraph
             | MdParseEnum::AltText
             | MdParseEnum::Quote

@@ -83,8 +83,15 @@ fn parse_text(pair: Pair<'_, Rule>) -> ParseNode {
     // \r has no semantic use and would garble terminal output.
     let content = if pair.as_rule() == Rule::code_line {
         pair.as_str().replace('\t', "    ")
-    } else {
+    } else if pair.as_rule() == Rule::hard_break {
+        String::new()
+    } else if matches!(
+        pair.as_rule(),
+        Rule::indented_code_line | Rule::indented_code_newline
+    ) {
         pair.as_str().replace('\n', " ")
+    } else {
+        inline_content(pair.as_str())
     }
     .replace('\r', "");
     let mut component = ParseNode::new_at_lines(pair.as_rule().into(), content, source_lines);
@@ -99,6 +106,30 @@ fn parse_node_children(pair: Pairs<'_, Rule>) -> Vec<ParseNode> {
         children.push(parse_text(inner_pair));
     }
     children
+}
+
+/// Whitespace around a newline marks the break, not content: a trailing run
+/// before the newline collapses, and the break itself becomes one space.
+fn inline_content(raw: &str) -> String {
+    let mut content = String::with_capacity(raw.len());
+    let mut after_break = false;
+    for c in raw.chars() {
+        match c {
+            '\n' => {
+                while content.ends_with([' ', '\t', '\r']) {
+                    content.pop();
+                }
+                content.push(' ');
+                after_break = true;
+            }
+            ' ' | '\t' if after_break => {}
+            _ => {
+                after_break = false;
+                content.push(c);
+            }
+        }
+    }
+    content
 }
 
 fn node_to_component(root: ParseRoot, width: u16) -> ComponentRoot {
@@ -726,6 +757,7 @@ pub enum MdParseEnum {
     Digit,
     FootnoteRef,
     Footnote,
+    HardBreak,
     Heading,
     HorizontalSeparator,
     Image,
@@ -789,6 +821,7 @@ impl From<Rule> for MdParseEnum {
                 Self::CodeBlockStrSpaceIndented
             }
             Rule::sentence | Rule::t_sentence | Rule::footnote_sentence => Self::Sentence,
+            Rule::hard_break => Self::HardBreak,
             Rule::table_cell | Rule::table_body_cell => Self::TableCell,
             Rule::table_separator => Self::TableSeparator,
             Rule::u_list => Self::UnorderedList,

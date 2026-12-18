@@ -20,8 +20,9 @@ wiki_link_char         = _{ (!(NEWLINE | WHITESPACE_S | "|" | "[[" | "]]") ~ ANY
 inline_link_char       = _{ (!(NEWLINE | WHITESPACE_S | "<" | ">") ~ ANY)+ }
 
 // Words
+// A word may not consume a hard break; the break belongs to the sentence.
 word                   =  {
-    !(forbidden_sentence_prefix | critic_markup | footnote_ref_container | latex | bold_italic | bold | italic_var_1 | strikethrough | code | link) ~ NEWLINE? ~ WHITESPACE_S* ~ p_char+
+    !(WHITESPACE_S{2, } ~ NEWLINE | forbidden_sentence_prefix | critic_markup | footnote_ref_container | latex | bold_italic | bold | italic_var_1 | strikethrough | code | link) ~ WHITESPACE_S* ~ NEWLINE? ~ WHITESPACE_S* ~ p_char+
 }
 t_word                 =  {
     !(forbidden_sentence_prefix | latex | bold_italic | bold | italic_var_1 | italic_var_2 | strikethrough | code | link) ~ NEWLINE? ~ WHITESPACE_S* ~ t_char+
@@ -55,7 +56,7 @@ list_prefix       =  { (WHITESPACE_S* ~ "-") | (NUMBER+ ~ ". ") }
 heading_prefix    =  { "#" }
 
 forbidden_sentence_prefix = {
-    NEWLINE ~ WHITESPACE_S* ~ (image | quote_prefix | code_block_prefix | table_prefix | list_prefix | heading_prefix | details_open_tag | details_close_tag)
+    WHITESPACE_S* ~ NEWLINE ~ WHITESPACE_S* ~ (image | quote_prefix | code_block_prefix | table_prefix | list_prefix | heading_prefix | details_open_tag | details_close_tag)
 }
 
 // Emphasis may span a soft line break, but not a blank line or the start of
@@ -109,7 +110,13 @@ italic_var_2 = {
   | ((NEWLINE | WHITESPACE_S) ~ WHITESPACE_S* ~ !"\\" ~ "*" ~ (italic_word_var_2 | (emphasis_newline ~ quote_prefix?))+ ~ "*")
 }
 
-sentence          = _{ (critic_markup | latex | footnote_ref_container | code | link | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | normal+)+ }
+// Two or more spaces before a newline force a line break inside the block.
+// The lookahead keeps the break from firing before a blank line or the start
+// of a new block, which must stay on their own lines.
+hard_break        =  {
+    WHITESPACE_S{2, } ~ NEWLINE ~ !(WHITESPACE_S* ~ (NEWLINE | image | quote_prefix | code_block_prefix | table_prefix | list_prefix | heading_prefix | details_open_tag | details_close_tag))
+}
+sentence          = _{ (critic_markup | latex | footnote_ref_container | code | link | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | hard_break | normal+)+ }
 t_sentence        = _{ (!"|" ~ (critic_markup | latex | footnote_ref_container | code | link | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | t_normal))+ }
 footnote_sentence = _{ ((":" | (NEWLINE ~ "  ")) ~ WHITESPACE_S* ~ (critic_markup | latex | code | link | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | normal+))+ }
 

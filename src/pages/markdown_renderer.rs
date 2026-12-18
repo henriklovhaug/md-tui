@@ -153,6 +153,7 @@ fn style_word_content<'a>(word: &Word, content: impl Into<Cow<'a, str>>) -> Span
                 .add_modifier(Modifier::CROSSED_OUT),
         ),
         WordType::White => Span::styled(content, Style::default().fg(Color::White)),
+        WordType::HardBreak => Span::raw(content),
         WordType::ListMarker => Span::styled(
             content,
             Style::default().fg(color_config().list_marker_color),
