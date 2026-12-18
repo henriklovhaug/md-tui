@@ -94,6 +94,10 @@ harness = false
 name = "render"
 harness = false
 
+[[bench]]
+name = "search"
+harness = false
+
 [profile.release]
 lto = true
 codegen-units = 1

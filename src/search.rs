@@ -193,13 +193,6 @@ pub fn find_and_mark<'a>(query: &str, text: &'a mut Vec<&'a mut Word>) {
 
 fn matching_words<'a>(query: &str, text: impl IntoIterator<Item = &'a str>) -> Vec<bool> {
     let case_sensitive = query.chars().any(char::is_uppercase);
-    let normalize = |c: char| {
-        if case_sensitive {
-            c.to_string()
-        } else {
-            c.to_lowercase().collect()
-        }
-    };
     let query: Vec<char> = if case_sensitive {
         query.to_owned()
     } else {
@@ -213,9 +206,14 @@ fn matching_words<'a>(query: &str, text: impl IntoIterator<Item = &'a str>) -> V
 
     for (word_index, word) in text.iter().enumerate() {
         for c in word.chars() {
-            for normalized in normalize(c).chars() {
-                chars.push(normalized);
+            if case_sensitive {
+                chars.push(c);
                 char_words.push(word_index);
+            } else {
+                for lower in c.to_lowercase() {
+                    chars.push(lower);
+                    char_words.push(word_index);
+                }
             }
         }
     }
