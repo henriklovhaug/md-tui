@@ -1,6 +1,38 @@
+# Version 0.12.0
+
+- Add clipboard copying for code blocks and inline code
+- Add sideways scrolling for wide code blocks with `h`/`l` (**BREAKING**
+  half-page scrolling moved to `P`/`p`)
+- Add goto line with a vim count, mapping source lines to the exact rendered row
+  so wrapped paragraphs, lists, tables and code land correctly
+  (@ColinTenaguillo)
+- Add a document heading navigator (@ancri)
+- Add a color option for list markers (@ancri)
+- Add an option to show modified time and size in the file tree (@ancri)
+- Add an option to quit with Escape (@ancri)
+- Allow absolute paths in the document header (@ancri)
+- Sort the file tree by name (@ancri)
+- Render checkboxes in nested and mixed lists (@korken89)
+- Allow multispace as a linebreak so double spaces no longer start a new
+  paragraph
+- Make URL detection more eager
+- Fix `MDT_` environment variables being ignored for some keys like
+  `MDT_HELP_MENU` and `MDT_H2_FG_COLOR` (@ColinTenaguillo)
+- Fix spelling of `strikethrough_color` in theme files
+- Fix panic when a selected link is deleted
+- Fix closed help hiding files in the file tree (@ancri)
+- Match heading link anchors case-insensitively like GitHub does
+- Keep reading position when the terminal width changes (@ancri)
+- Keep annotation highlights visible without highlight colors (@ancri)
+- Respect gitignore when searching, and fix assorted minor parser and search
+  bugs
+- Speed up parsing, rendering, and search with a precomputed line index, render
+  by reference, and allocation-free search matching
+
 # Version 0.11.2
 
-- Fix spacing issue in longer italic/bold sentences that goes over multiple lines
+- Fix spacing issue in longer italic/bold sentences that goes over multiple
+  lines
 
 # Version 0.11.1
 
