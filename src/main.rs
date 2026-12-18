@@ -152,8 +152,8 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
                     app.details_selected = false;
                     app.annotation_selected = false;
                     app.code_selected = false;
-                    // The reloaded layout may have shifted, so a sideways-scroll
-                    // target keyed to the old `y_offset` is stale too.
+                    // The reloaded layout may shift rows, so reset the
+                    // sideways-scroll target keyed to a `y_offset`.
                     app.horizontal_scroll = 0;
                     app.horizontal_scroll_target = None;
                     app.vertical_scroll = cmp::min(
@@ -188,8 +188,8 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
                 last_drawn_height,
                 height,
             );
-            // The reflowed document has no selection: clear stale state so
-            // later keys can't act on a component that no longer exists.
+            // The reflowed document has different components: clear selection
+            // state so later keys can't act on a replaced one.
             app.selected = false;
             app.details_selected = false;
             app.annotation_selected = false;
