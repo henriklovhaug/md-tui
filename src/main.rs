@@ -759,7 +759,7 @@ fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
                 // Only the block being scrolled sideways uses the horizontal
                 // scroll offset; clear it on every other block so a stale offset
                 // can't linger.
-                if comp.kind() == TextNode::CodeBlock {
+                if matches!(comp.kind_ref(), TextNode::CodeBlock) {
                     let scrolled = if selection_active {
                         comp.is_focused()
                     } else {

@@ -106,8 +106,7 @@ fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex) -> ParseNode {
             .take_while(|line| line.trim().is_empty())
             .count();
     let source_lines = first_line..first_line + pair.as_str().trim().lines().count().max(1);
-    // \r has no semantic use and would garble terminal output.
-    let content = if pair.as_rule() == Rule::code_line {
+    let mut content = if pair.as_rule() == Rule::code_line {
         pair.as_str().replace('\t', "    ")
     } else if pair.as_rule() == Rule::hard_break {
         String::new()
@@ -118,8 +117,12 @@ fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex) -> ParseNode {
         pair.as_str().replace('\n', " ")
     } else {
         inline_content(pair.as_str())
+    };
+    // \r has no semantic use and would garble terminal output. `replace` would
+    // allocate and copy per node even though most text carries no \r.
+    if content.contains('\r') {
+        content.retain(|c| c != '\r');
     }
-    .replace('\r', "");
     let mut component = ParseNode::new_at_lines(pair.as_rule().into(), content, source_lines);
     let children = parse_node_children(pair.into_inner(), lines);
     component.add_children(children);

@@ -1,5 +1,4 @@
-use std::borrow::Cow;
-use std::cmp;
+use std::{borrow::Cow, cmp, ops::Range};
 
 use ratatui::{
     buffer::Buffer,
@@ -21,7 +20,7 @@ use crate::{
         word::{MetaData, Word, WordType},
     },
     util::{
-        colors::{color_config, heading_colors},
+        colors::{ColorConfig, HeadingColors, color_config, heading_colors},
         general::{GENERAL_CONFIG, HeadingStyle},
     },
 };
@@ -46,7 +45,9 @@ enum Clipping {
 /// Renders one component at its document position, clipped to `area`.
 /// By reference: cloning the word tree per frame cost more than the drawing.
 pub fn render_text_component(component: &TextComponent, area: Rect, buf: &mut Buffer) {
-    let kind = component.kind();
+    // One config fetch per component: styling a word must not take the config
+    // lock and copy the palette per word.
+    let colors = color_config();
 
     let y = component
         .y_offset()
@@ -79,21 +80,21 @@ pub fn render_text_component(component: &TextComponent, area: Rect, buf: &mut Bu
         ..area
     };
 
-    match kind {
-        TextNode::Paragraph => render_paragraph(area, buf, component, clips),
-        TextNode::Heading => render_heading(area, buf, component),
-        TextNode::List => render_list(area, buf, component, clips),
-        TextNode::CodeBlock => render_code_block(area, buf, component, clips),
+    match component.kind_ref() {
+        TextNode::Paragraph => render_paragraph(area, buf, component, clips, &colors),
+        TextNode::Heading => render_heading(area, buf, component, &colors),
+        TextNode::List => render_list(area, buf, component, clips, &colors),
+        TextNode::CodeBlock => render_code_block(area, buf, component, clips, &colors),
         TextNode::Table(widths, heights) => {
-            render_table(area, buf, component, clips, widths, heights);
+            render_table(area, buf, component, clips, widths, heights, &colors);
         }
-        TextNode::Quote => render_quote(area, buf, component, clips),
+        TextNode::Quote => render_quote(area, buf, component, clips, &colors),
         TextNode::LineBreak => (),
         TextNode::HorizontalSeparator => render_horizontal_separator(area, buf),
         TextNode::Image => todo!(),
         TextNode::Footnote => (),
         TextNode::DetailsSummary { folded, .. } => {
-            render_details_summary(area, buf, component, folded);
+            render_details_summary(area, buf, component, *folded, &colors);
         }
     }
 }
@@ -127,58 +128,57 @@ fn marked_style(fg: Color, bg: Color) -> Style {
     }
 }
 
-fn selected_style() -> Style {
-    let colors = color_config();
+fn selected_style(colors: &ColorConfig) -> Style {
     marked_style(colors.link_selected_fg_color, colors.link_selected_bg_color)
 }
 
-fn style_word_content<'a>(word: &Word, content: impl Into<Cow<'a, str>>) -> Span<'a> {
+fn style_word_content<'a>(
+    word: &Word,
+    content: impl Into<Cow<'a, str>>,
+    colors: &ColorConfig,
+) -> Span<'a> {
     match word.kind() {
         WordType::MetaInfo(_)
         | WordType::LinkData
         | WordType::FootnoteData
         | WordType::CriticComment => unreachable!(),
-        WordType::Selected => Span::styled(content, selected_style()),
+        WordType::Selected => Span::styled(content, selected_style(colors)),
         WordType::Normal => Span::raw(content),
-        WordType::CriticHighlight => {
-            let colors = color_config();
-            Span::styled(
-                content,
-                marked_style(
-                    colors.critic_highlight_fg_color,
-                    colors.critic_highlight_bg_color,
-                ),
-            )
-        }
-        WordType::Code => Span::styled(content, Style::default().fg(color_config().code_fg_color))
-            .bg(color_config().code_bg_color),
+        WordType::CriticHighlight => Span::styled(
+            content,
+            marked_style(
+                colors.critic_highlight_fg_color,
+                colors.critic_highlight_bg_color,
+            ),
+        ),
+        WordType::Code => Span::styled(
+            content,
+            Style::default()
+                .fg(colors.code_fg_color)
+                .bg(colors.code_bg_color),
+        ),
         WordType::Link | WordType::FootnoteInline => {
-            Span::styled(content, Style::default().fg(color_config().link_color))
+            Span::styled(content, Style::default().fg(colors.link_color))
         }
-        WordType::Italic => Span::styled(
-            content,
-            Style::default().fg(color_config().italic_color).italic(),
-        ),
-        WordType::Bold => Span::styled(
-            content,
-            Style::default().fg(color_config().bold_color).bold(),
-        ),
+        WordType::Italic => {
+            Span::styled(content, Style::default().fg(colors.italic_color).italic())
+        }
+        WordType::Bold => Span::styled(content, Style::default().fg(colors.bold_color).bold()),
         WordType::Strikethrough | WordType::Footnote => Span::styled(
             content,
             Style::default()
-                .fg(color_config().strikethrough_color)
+                .fg(colors.strikethrough_color)
                 .add_modifier(Modifier::CROSSED_OUT),
         ),
         WordType::White => Span::styled(content, Style::default().fg(Color::White)),
         WordType::HardBreak => Span::raw(content),
-        WordType::ListMarker => Span::styled(
-            content,
-            Style::default().fg(color_config().list_marker_color),
-        ),
+        WordType::ListMarker => {
+            Span::styled(content, Style::default().fg(colors.list_marker_color))
+        }
         WordType::BoldItalic => Span::styled(
             content,
             Style::default()
-                .fg(color_config().bold_italic_color)
+                .fg(colors.bold_italic_color)
                 .add_modifier(Modifier::BOLD)
                 .add_modifier(Modifier::ITALIC),
         ),
@@ -186,12 +186,12 @@ fn style_word_content<'a>(word: &Word, content: impl Into<Cow<'a, str>>) -> Span
     }
 }
 
-fn style_word(word: &Word) -> Span<'_> {
-    style_word_content(word, word.content())
+fn style_word<'a>(word: &'a Word, colors: &ColorConfig) -> Span<'a> {
+    style_word_content(word, word.content(), colors)
 }
 
-fn style_word_owned(word: &Word) -> Span<'static> {
-    style_word_content(word, word.content().to_owned())
+fn style_word_owned(word: &Word, colors: &ColorConfig) -> Span<'static> {
+    style_word_content(word, word.content().to_owned(), colors)
 }
 
 fn wrap_table_cell(entry: &[Word], width: u16) -> Vec<Vec<Word>> {
@@ -230,6 +230,7 @@ fn build_table_row_lines(
     alignments: &[TableAlignment],
     row_height: u16,
     row_style: Option<Style>,
+    colors: &ColorConfig,
 ) -> Vec<Line<'static>> {
     let wrapped_cells = row
         .iter()
@@ -257,7 +258,7 @@ fn build_table_row_lines(
                     if left > 0 {
                         spans.push(Span::raw(" ".repeat(left)));
                     }
-                    spans.extend(words.iter().map(style_word_owned));
+                    spans.extend(words.iter().map(|word| style_word_owned(word, colors)));
                     if right > 0 {
                         spans.push(Span::raw(" ".repeat(right)));
                     }
@@ -279,39 +280,72 @@ fn build_table_row_lines(
         .collect()
 }
 
+/// Builds only the table lines within `window`, a range of line indices into
+/// the fully laid-out table. Rows outside the window are never wrapped: a tall
+/// table would otherwise re-wrap every cell on every frame.
 fn build_table_lines(
     content: &[Vec<Word>],
     widths: &[u16],
     heights: &[u16],
     alignments: &[TableAlignment],
+    window: Range<usize>,
+    colors: &ColorConfig,
 ) -> Vec<Line<'static>> {
     let column_count = widths.len();
     let header_style = Style::default()
-        .fg(color_config().table_header_fg_color)
-        .bg(color_config().table_header_bg_color);
+        .fg(colors.table_header_fg_color)
+        .bg(colors.table_header_bg_color);
 
-    let mut lines = vec![table_border_line(widths, "╭", "┬", "╮")];
-
-    for (row_i, row) in content.chunks(column_count).enumerate() {
-        let row_style = (row_i == 0).then_some(header_style);
-        lines.extend(build_table_row_lines(
-            row,
-            widths,
-            alignments,
-            heights[row_i],
-            row_style,
-        ));
-
-        if row_i == 0 {
-            lines.push(table_border_line(widths, "├", "┼", "┤"));
-        }
+    let mut lines = vec![];
+    if window.start == 0 && window.start < window.end {
+        lines.push(table_border_line(widths, "╭", "┬", "╮"));
     }
 
-    lines.push(table_border_line(widths, "╰", "┴", "╯"));
+    // Line 0 is the top border; the header row follows it, then its separator.
+    let mut cursor = 1;
+    for (row_i, row) in content.chunks(column_count).enumerate() {
+        let row_height = heights[row_i];
+        let row_start = cursor;
+        let row_end = row_start + usize::from(row_height);
+        let separator_line = if row_i == 0 { row_end } else { usize::MAX };
+
+        // Everything from here on lies at or below the window's end.
+        if row_start >= window.end {
+            break;
+        }
+
+        let from = row_start.max(window.start);
+        let to = row_end.min(window.end);
+        if from < to {
+            let row_style = (row_i == 0).then_some(header_style);
+            let row_lines =
+                build_table_row_lines(row, widths, alignments, row_height, row_style, colors);
+            lines.extend(row_lines.into_iter().skip(from - row_start).take(to - from));
+        }
+        if separator_line >= window.start && separator_line < window.end {
+            lines.push(table_border_line(widths, "├", "┼", "┤"));
+        }
+
+        cursor = row_end + usize::from(row_i == 0);
+    }
+
+    // The bottom border closes the table: one row plus its separator after the
+    // header, none of which an empty table has.
+    let bottom_line = 1 + heights.iter().sum::<u16>() as usize + usize::from(!heights.is_empty());
+    if bottom_line >= window.start && bottom_line < window.end {
+        lines.push(table_border_line(widths, "╰", "┴", "╯"));
+    }
+
     lines
 }
 
-fn render_quote(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: Clipping) {
+fn render_quote(
+    area: Rect,
+    buf: &mut Buffer,
+    component: &TextComponent,
+    clip: Clipping,
+    colors: &ColorConfig,
+) {
     let content = visible_rows(
         component.content(),
         area.height,
@@ -322,7 +356,13 @@ fn render_quote(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: C
 
     let lines = content
         .iter()
-        .map(|c| Line::from(c.iter().map(style_word).collect::<Vec<_>>()))
+        .map(|c| {
+            Line::from(
+                c.iter()
+                    .map(|word| style_word(word, colors))
+                    .collect::<Vec<_>>(),
+            )
+        })
         .collect::<Vec<_>>();
 
     let bar_color = if let Some(meta) = component.meta_info().first() {
@@ -330,25 +370,25 @@ fn render_quote(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: C
             .split_whitespace()
             .next()
             .map(str::to_lowercase)
-            .map_or(color_config().quote_bg_color, |c| match c.as_str() {
-                "[!tip]" => color_config().quote_tip,
-                "[!warning]" => color_config().quote_warning,
-                "[!caution]" => color_config().quote_caution,
-                "[!important]" => color_config().quote_important,
-                "[!note]" => color_config().quote_note,
-                _ => color_config().quote_default,
+            .map_or(colors.quote_bg_color, |c| match c.as_str() {
+                "[!tip]" => colors.quote_tip,
+                "[!warning]" => colors.quote_warning,
+                "[!caution]" => colors.quote_caution,
+                "[!important]" => colors.quote_important,
+                "[!note]" => colors.quote_note,
+                _ => colors.quote_default,
             })
     } else {
-        color_config().quote_default
+        colors.quote_default
     };
     let vertical_marker = Span::styled("\u{2588}", Style::default().fg(bar_color));
 
-    let marker_paragraph = Paragraph::new(vec![Line::from(vertical_marker); content.len()])
-        .bg(color_config().quote_bg_color);
+    let marker_paragraph =
+        Paragraph::new(vec![Line::from(vertical_marker); content.len()]).bg(colors.quote_bg_color);
     marker_paragraph.render(area, buf);
 
     let paragraph = Paragraph::new(lines)
-        .block(Block::default().style(Style::default().bg(color_config().quote_bg_color)));
+        .block(Block::default().style(Style::default().bg(colors.quote_bg_color)));
 
     let area = Rect {
         x: area.x + 1,
@@ -359,28 +399,42 @@ fn render_quote(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: C
     paragraph.render(area, buf);
 }
 
-fn heading_color(indent: u8) -> Color {
+fn heading_color(indent: u8, levels: &HeadingColors, colors: &ColorConfig) -> Color {
     match indent {
-        2 => heading_colors().level_2,
-        3 => heading_colors().level_3,
-        4 => heading_colors().level_4,
-        5 => heading_colors().level_5,
-        6 => heading_colors().level_6,
-        _ => color_config().heading_fg_color,
+        2 => levels.level_2,
+        3 => levels.level_3,
+        4 => levels.level_4,
+        5 => levels.level_5,
+        6 => levels.level_6,
+        _ => colors.heading_fg_color,
     }
 }
 
-fn style_heading(word: &Word, indent: u8) -> Span<'_> {
+fn style_heading<'a>(
+    word: &'a Word,
+    indent: u8,
+    colors: &ColorConfig,
+    levels: &HeadingColors,
+) -> Span<'a> {
     if matches!(
         word.kind(),
         WordType::Code | WordType::CriticHighlight | WordType::Selected
     ) {
-        return style_word_content(word, word.content());
+        return style_word_content(word, word.content(), colors);
     }
-    Span::styled(word.content(), Style::default().fg(heading_color(indent)))
+    Span::styled(
+        word.content(),
+        Style::default().fg(heading_color(indent, levels, colors)),
+    )
 }
 
-fn heading_line<'a>(mut content: Vec<Span<'a>>, indent: u8, style: HeadingStyle) -> Line<'a> {
+fn heading_line<'a>(
+    mut content: Vec<Span<'a>>,
+    indent: u8,
+    style: HeadingStyle,
+    levels: &HeadingColors,
+    colors: &ColorConfig,
+) -> Line<'a> {
     if indent < 2 || style == HeadingStyle::Hashes {
         return Line::from(content);
     }
@@ -395,13 +449,16 @@ fn heading_line<'a>(mut content: Vec<Span<'a>>, indent: u8, style: HeadingStyle)
     let prefix = format!("{}▎ ", "  ".repeat(usize::from(indent.saturating_sub(2))));
     content.insert(
         0,
-        Span::styled(prefix, Style::default().fg(heading_color(indent))),
+        Span::styled(
+            prefix,
+            Style::default().fg(heading_color(indent, levels, colors)),
+        ),
     );
     let line = Line::from(content);
     if indent <= 3 { line.bold() } else { line }
 }
 
-fn render_heading(area: Rect, buf: &mut Buffer, component: &TextComponent) {
+fn render_heading(area: Rect, buf: &mut Buffer, component: &TextComponent, colors: &ColorConfig) {
     let indent = if let Some(meta) = component.meta_info().first() {
         match meta.kind() {
             WordType::MetaInfo(MetaData::HeadingLevel(e)) => e,
@@ -411,17 +468,24 @@ fn render_heading(area: Rect, buf: &mut Buffer, component: &TextComponent) {
         1
     };
 
+    let levels = heading_colors();
     let content: Vec<Span<'_>> = component
         .content()
         .iter()
         .flatten()
-        .map(|c| style_heading(c, indent))
+        .map(|c| style_heading(c, indent, colors, &levels))
         .collect();
 
-    let line = heading_line(content, indent, GENERAL_CONFIG.heading_style);
+    let line = heading_line(
+        content,
+        indent,
+        GENERAL_CONFIG.heading_style,
+        &levels,
+        colors,
+    );
     let paragraph = match indent {
         1 => Paragraph::new(line)
-            .block(Block::default().style(Style::default().bg(color_config().heading_bg_color)))
+            .block(Block::default().style(Style::default().bg(colors.heading_bg_color)))
             .alignment(Alignment::Center),
         _ => Paragraph::new(line),
     };
@@ -429,7 +493,13 @@ fn render_heading(area: Rect, buf: &mut Buffer, component: &TextComponent) {
     paragraph.render(area, buf);
 }
 
-fn render_paragraph(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: Clipping) {
+fn render_paragraph(
+    area: Rect,
+    buf: &mut Buffer,
+    component: &TextComponent,
+    clip: Clipping,
+    colors: &ColorConfig,
+) {
     let content = visible_rows(
         component.content(),
         area.height,
@@ -440,7 +510,13 @@ fn render_paragraph(area: Rect, buf: &mut Buffer, component: &TextComponent, cli
 
     let lines = content
         .iter()
-        .map(|c| Line::from(c.iter().map(style_word).collect::<Vec<_>>()))
+        .map(|c| {
+            Line::from(
+                c.iter()
+                    .map(|word| style_word(word, colors))
+                    .collect::<Vec<_>>(),
+            )
+        })
         .collect::<Vec<_>>();
 
     let paragraph = Paragraph::new(lines);
@@ -448,11 +524,17 @@ fn render_paragraph(area: Rect, buf: &mut Buffer, component: &TextComponent, cli
     paragraph.render(area, buf);
 }
 
-fn render_details_summary(area: Rect, buf: &mut Buffer, component: &TextComponent, folded: bool) {
+fn render_details_summary(
+    area: Rect,
+    buf: &mut Buffer,
+    component: &TextComponent,
+    folded: bool,
+    colors: &ColorConfig,
+) {
     let focused = component.is_focused();
     let mut style = Style::default().add_modifier(Modifier::BOLD);
     if focused {
-        style = style.patch(selected_style());
+        style = style.patch(selected_style(colors));
     }
     let marker = if folded { "▶ " } else { "▼ " };
     let mut spans: Vec<Span> = vec![Span::styled(marker, style)];
@@ -462,7 +544,13 @@ fn render_details_summary(area: Rect, buf: &mut Buffer, component: &TextComponen
     Paragraph::new(Line::from(spans)).render(area, buf);
 }
 
-fn render_list(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: Clipping) {
+fn render_list(
+    area: Rect,
+    buf: &mut Buffer,
+    component: &TextComponent,
+    clip: Clipping,
+    colors: &ColorConfig,
+) {
     let content = visible_rows(
         component.content(),
         area.height,
@@ -473,7 +561,11 @@ fn render_list(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: Cl
     let content: Vec<ListItem<'_>> = content
         .iter()
         .map(|c| -> ListItem<'_> {
-            ListItem::new(Line::from(c.iter().map(style_word).collect::<Vec<_>>()))
+            ListItem::new(Line::from(
+                c.iter()
+                    .map(|word| style_word(word, colors))
+                    .collect::<Vec<_>>(),
+            ))
         })
         .collect();
 
@@ -481,7 +573,13 @@ fn render_list(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: Cl
     list.render(area, buf);
 }
 
-fn render_code_block(area: Rect, buf: &mut Buffer, component: &TextComponent, clip: Clipping) {
+fn render_code_block(
+    area: Rect,
+    buf: &mut Buffer,
+    component: &TextComponent,
+    clip: Clipping,
+    colors: &ColorConfig,
+) {
     let viewport = area;
     let h_scroll = component.h_scroll();
 
@@ -507,14 +605,45 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: &TextComponent, cl
         component.scroll_offset(),
         clip,
     );
-    let rows: Vec<Vec<Word>> = visible
-        .iter()
-        .map(|row| slice_words_from_row(row, h_scroll as usize, content_width))
-        .collect();
-    let mut content = rows
-        .iter()
-        .map(|c| Line::from(c.iter().map(style_word).collect::<Vec<_>>()))
-        .collect::<Vec<_>>();
+    let mut content: Vec<Line> = Vec::with_capacity(visible.len());
+    if h_scroll == 0 {
+        // Without a sideways offset every row starts at column 0, so the words
+        // can be borrowed straight into spans; only a word straddling the width
+        // cap needs an owned slice.
+        for row in visible {
+            let mut spans: Vec<Span> = Vec::new();
+            let mut width = 0usize;
+            for word in row {
+                let word_width = word.content().width();
+                if width.saturating_add(word_width) > content_width {
+                    let head =
+                        take_display_columns(word.content(), content_width.saturating_sub(width));
+                    if !head.is_empty() {
+                        spans.push(style_word_content(word, head, colors));
+                    }
+                    break;
+                }
+                spans.push(style_word(word, colors));
+                width += word_width;
+            }
+            content.push(Line::from(spans));
+        }
+    } else {
+        let rows: Vec<Vec<Word>> = visible
+            .iter()
+            .map(|row| slice_words_from_row(row, h_scroll as usize, content_width))
+            .collect();
+        content = rows
+            .iter()
+            .map(|c| {
+                Line::from(
+                    c.iter()
+                        .map(|word| style_word_owned(word, colors))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+    }
 
     let max_width = cmp::max(
         component
@@ -542,9 +671,9 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: &TextComponent, cl
     // A focused (selected) code block gets the link-selection highlight on the
     // whole block. Words keep their syntax colors because `Cell::set_style`
     // patches: the fg-only syntax spans never override the block background.
-    let mut block_style = Style::default().bg(color_config().code_block_bg_color);
+    let mut block_style = Style::default().bg(colors.code_block_bg_color);
     if component.is_focused() {
-        block_style = block_style.patch(selected_style());
+        block_style = block_style.patch(selected_style(colors));
     }
     let block = Block::default().style(block_style);
 
@@ -591,7 +720,7 @@ fn render_code_block(area: Rect, buf: &mut Buffer, component: &TextComponent, cl
         let mut state = ScrollbarState::new(content_length)
             .viewport_content_length(viewport.width as usize)
             .position(position);
-        let scrollbar_color = color_config().scrollbar_color;
+        let scrollbar_color = colors.scrollbar_color;
         let scrollbar = Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
             .begin_symbol(None)
             .end_symbol(None)
@@ -696,8 +825,9 @@ fn render_table(
     buf: &mut Buffer,
     component: &TextComponent,
     clip: Clipping,
-    widths: Vec<u16>,
-    heights: Vec<u16>,
+    widths: &[u16],
+    heights: &[u16],
+    colors: &ColorConfig,
 ) {
     let column_count = widths.len();
 
@@ -708,7 +838,7 @@ fn render_table(
 
     let top = component
         .scroll_offset()
-        .saturating_sub(component.y_offset());
+        .saturating_sub(component.y_offset()) as usize;
 
     // The separator row is kept as meta info (one word per column); its `:`
     // markers carry the column alignments.
@@ -719,25 +849,27 @@ fn render_table(
         .map(|w| TableAlignment::from_separator(w.content()))
         .collect();
 
-    let mut lines = build_table_lines(component.content(), &widths, &heights, &alignments);
-
-    let lines = match clip {
+    // The laid-out table has one border line, then each row's wrapped lines
+    // plus the separator after the header, then the closing border.
+    let total = 2 + heights.iter().sum::<u16>() as usize + usize::from(!heights.is_empty());
+    let window = match clip {
         Clipping::Both => {
-            lines.drain(0..top as usize);
-            lines.drain(area.height as usize..);
-            lines
+            let start = top.min(total);
+            start..(start + area.height as usize).min(total)
         }
-        Clipping::Upper => {
-            let offset = lines.len().saturating_sub(area.height as usize);
-            lines.drain(0..offset);
-            lines
-        }
-        Clipping::Lower => {
-            lines.drain(area.height as usize..);
-            lines
-        }
-        Clipping::None => lines,
+        Clipping::Upper => total.saturating_sub(area.height as usize)..total,
+        Clipping::Lower => 0..(area.height as usize).min(total),
+        Clipping::None => 0..total,
     };
+
+    let lines = build_table_lines(
+        component.content(),
+        widths,
+        heights,
+        &alignments,
+        window,
+        colors,
+    );
 
     Paragraph::new(lines).render(area, buf);
 }
@@ -756,17 +888,19 @@ mod tests {
 
     #[test]
     fn critic_markup_in_a_heading_keeps_annotation_styling() {
+        let colors = color_config();
+        let levels = heading_colors();
         let passive = Word::new("Result".to_string(), WordType::CriticHighlight);
         assert_eq!(
-            style_heading(&passive, 2).style,
-            style_word_content(&passive, passive.content()).style
+            style_heading(&passive, 2, &colors, &levels).style,
+            style_word_content(&passive, passive.content(), &colors).style
         );
 
         let mut selected = passive;
         selected.set_kind(WordType::Selected);
         assert_eq!(
-            style_heading(&selected, 2).style,
-            style_word_content(&selected, selected.content()).style
+            style_heading(&selected, 2, &colors, &levels).style,
+            style_word_content(&selected, selected.content(), &colors).style
         );
     }
 
@@ -785,11 +919,13 @@ mod tests {
     #[test]
     fn bar_style_replaces_only_the_rendered_hash_prefix() {
         let content = vec![Span::raw("## "), Span::raw("Example")];
-        let line = heading_line(content.clone(), 2, HeadingStyle::Bars);
+        let colors = color_config();
+        let levels = heading_colors();
+        let line = heading_line(content.clone(), 2, HeadingStyle::Bars, &levels, &colors);
         assert_eq!(line.spans[0].content, "▎ ");
         assert_eq!(line.spans[1].content, "Example");
 
-        let legacy = heading_line(content, 2, HeadingStyle::Hashes);
+        let legacy = heading_line(content, 2, HeadingStyle::Hashes, &levels, &colors);
         assert_eq!(legacy.spans[0].content, "## ");
     }
 
@@ -815,13 +951,13 @@ mod tests {
         // Unfocused: the whole block uses the regular code background, on the
         // text row and on the padding row below it.
         let mut unfocused = Buffer::empty(area);
-        render_code_block(area, &mut unfocused, &block(false), Clipping::None);
+        render_code_block(area, &mut unfocused, &block(false), Clipping::None, &colors);
         assert_eq!(unfocused[(0, 0)].bg, colors.code_block_bg_color);
         assert_eq!(unfocused[(5, 1)].bg, colors.code_block_bg_color);
 
         // Focused: the whole block uses the link-selection background.
         let mut focused = Buffer::empty(area);
-        render_code_block(area, &mut focused, &block(true), Clipping::None);
+        render_code_block(area, &mut focused, &block(true), Clipping::None, &colors);
         assert_eq!(focused[(0, 0)].bg, colors.link_selected_bg_color);
         assert_eq!(focused[(5, 1)].bg, colors.link_selected_bg_color);
         // The word keeps its own foreground on the highlighted background.
@@ -906,7 +1042,7 @@ mod tests {
         component.set_h_scroll(4);
 
         let mut buf = Buffer::empty(area);
-        render_code_block(area, &mut buf, &component, Clipping::None);
+        render_code_block(area, &mut buf, &component, Clipping::None, &color_config());
 
         // The block keeps its one-column left padding, and the row is sliced
         // from column 4, so "efgh" lands right after the padding.
@@ -935,7 +1071,7 @@ mod tests {
         );
 
         let mut buf = Buffer::empty(Rect::new(0, 0, 30, 3));
-        render_code_block(area, &mut buf, &component, Clipping::None);
+        render_code_block(area, &mut buf, &component, Clipping::None, &color_config());
 
         let bottom_row_has_scrollbar =
             (0..area.width).any(|x| matches!(buf[(x, area.height - 1)].symbol(), "━" | "─"));
@@ -959,7 +1095,13 @@ mod tests {
             )],
         );
         let mut narrow_buf = Buffer::empty(Rect::new(0, 0, 30, 3));
-        render_code_block(area, &mut narrow_buf, &narrow, Clipping::None);
+        render_code_block(
+            area,
+            &mut narrow_buf,
+            &narrow,
+            Clipping::None,
+            &color_config(),
+        );
         let narrow_has_scrollbar =
             (0..area.width).any(|x| matches!(narrow_buf[(x, area.height - 1)].symbol(), "━" | "─"));
         assert!(
@@ -991,7 +1133,7 @@ mod tests {
         let area = Rect::new(0, 0, 20, comp.height() as u16);
 
         let mut buf = Buffer::empty(area);
-        render_code_block(area, &mut buf, &comp, Clipping::None);
+        render_code_block(area, &mut buf, &comp, Clipping::None, &color_config());
 
         // The scrollbar lands on the block's bottom-padding row, leaving the
         // code row above it untouched.
@@ -1011,7 +1153,7 @@ mod tests {
         let area = Rect::new(0, 0, 20, 5);
 
         let mut buf = Buffer::empty(area);
-        render_code_block(area, &mut buf, &comp, Clipping::Lower);
+        render_code_block(area, &mut buf, &comp, Clipping::Lower, &color_config());
 
         // The bottom row carries the scrollbar...
         assert!(has_scrollbar(&buf, area, area.height - 1));
@@ -1039,7 +1181,7 @@ mod tests {
         );
         // Buffer wider than the viewport so an overrun would be visible.
         let mut buf = Buffer::empty(Rect::new(0, 0, 30, 3));
-        render_code_block(area, &mut buf, &component, Clipping::None);
+        render_code_block(area, &mut buf, &component, Clipping::None, &color_config());
 
         let bg = color_config().code_block_bg_color;
         // The background fills the viewport...
@@ -1055,13 +1197,64 @@ mod tests {
     }
 
     fn row_text(row: &[Vec<Word>], widths: &[u16], alignments: &[TableAlignment]) -> String {
-        let lines = build_table_row_lines(row, widths, alignments, 1, None);
+        let lines = build_table_row_lines(row, widths, alignments, 1, None, &color_config());
         assert_eq!(lines.len(), 1);
         lines[0]
             .spans
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    fn table_rows_text(
+        component: &TextComponent,
+        scroll: u16,
+        height: u16,
+        width: u16,
+    ) -> Vec<String> {
+        let mut comp = component.clone();
+        comp.set_scroll_offset(scroll);
+        comp.set_y_offset(0);
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        render_text_component(&comp, area, &mut buf);
+        (0..height)
+            .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_scrolled_table_shows_the_rows_the_full_render_would_clip_to() {
+        use crate::parser::parse_markdown;
+        // A long cell forces the row to wrap, so rows span several lines.
+        let md = "| Column | Value |\n| --- | --- |\n\
+                  | a long cell that wraps over several rows | x |\n\
+                  | b | y |\n| c | z |\n| d | w |\n| e | v |\n";
+        let markdown = parse_markdown(None, md, 20);
+        let table = markdown
+            .components()
+            .into_iter()
+            .find(|c| matches!(c.kind_ref(), TextNode::Table(_, _)))
+            .expect("table");
+        let height = table.height();
+        assert!(height > 5, "the table should wrap to several rows");
+
+        let full = table_rows_text(table, 0, height, 20);
+
+        // Scrolled past the top: only the lower clip applies.
+        for scroll in 1..height {
+            let scrolled = table_rows_text(table, scroll, height - scroll, 20);
+            assert_eq!(
+                scrolled,
+                full[scroll as usize..],
+                "scroll {scroll} should show the rows the full render clips to"
+            );
+        }
+
+        // A short area partway into the table clips on both ends.
+        assert_eq!(table_rows_text(table, 2, 3, 20), full[2..5]);
+        // No scroll but a short area: only the lower clip applies.
+        assert_eq!(table_rows_text(table, 0, 3, 20), full[..3]);
     }
 
     #[test]

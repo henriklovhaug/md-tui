@@ -165,6 +165,13 @@ impl TextComponent {
         self.kind.clone()
     }
 
+    /// Borrowed kind: the per-frame render path must not clone table widths
+    /// and heights just to match on the variant.
+    #[must_use]
+    pub fn kind_ref(&self) -> &TextNode {
+        &self.kind
+    }
+
     #[must_use]
     pub fn content(&self) -> &Vec<Vec<Word>> {
         &self.content
