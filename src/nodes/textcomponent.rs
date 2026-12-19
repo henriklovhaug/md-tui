@@ -521,12 +521,10 @@ impl TextComponent {
         let mut selection: Vec<Vec<&mut Word>> = Vec::new();
         let mut iter = self.content.iter_mut().flatten().peekable();
         while let Some(e) = iter.peek() {
-            if matches!(e.kind(), WordType::Link | WordType::FootnoteInline) {
+            if WordType::is_link_kind(e.kind()) {
                 selection.push(
                     iter.by_ref()
-                        .take_while(|c| {
-                            matches!(c.kind(), WordType::Link | WordType::FootnoteInline)
-                        })
+                        .take_while(|c| WordType::is_link_kind(c.kind()))
                         .collect(),
                 );
             } else {
