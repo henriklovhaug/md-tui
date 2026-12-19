@@ -1726,6 +1726,44 @@ Last.
     }
 
     #[test]
+    fn separator_colons_align_rendered_table_columns() {
+        use ratatui::{buffer::Buffer, layout::Rect};
+
+        use crate::pages::markdown_renderer::render_text_component;
+
+        let md = "| Name | Qty | Price |\n| :--- | :---: | ---: |\n| Apple | 4 | 1 |\n";
+        let mut markdown = parse_markdown(None, md, 40);
+        markdown.set_scroll(0);
+
+        let area = Rect::new(0, 0, 40, markdown.height());
+        let mut buffer = Buffer::empty(area);
+        for component in markdown.components() {
+            render_text_component(component, area, &mut buffer);
+        }
+
+        let rows: Vec<String> = (0..area.height)
+            .map(|row| {
+                (0..area.width)
+                    .map(|column| buffer[(column, row)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+
+        // Column widths follow the longest cell; the `:` markers place the
+        // padding left, around, or right of each cell's content.
+        assert!(
+            rows.contains(&"│ Name  │ Qty │ Price │".to_string()),
+            "header row not found in {rows:?}"
+        );
+        assert!(
+            rows.contains(&"│ Apple │  4  │     1 │".to_string()),
+            "body row not found in {rows:?}"
+        );
+    }
+
+    #[test]
     fn plain_paragraph_unaffected() {
         let md = "Just a paragraph.\n";
         let kinds = component_kinds(md);
