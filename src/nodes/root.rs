@@ -224,12 +224,8 @@ impl ComponentRoot {
                         // was a link before selection, or these indices drift
                         // from `num_links` and link selection breaks.
                         let is_link = match c.kind() {
-                            WordType::Link | WordType::FootnoteInline => true,
-                            WordType::Selected => matches!(
-                                c.previous_type(),
-                                WordType::Link | WordType::FootnoteInline
-                            ),
-                            _ => false,
+                            WordType::Selected => WordType::is_link_kind(c.previous_type()),
+                            kind => WordType::is_link_kind(kind),
                         };
                         if is_link {
                             indexes.push((count, height + index as u16));

@@ -160,6 +160,14 @@ fn style_word_content<'a>(
         WordType::Link | WordType::FootnoteInline => {
             Span::styled(content, Style::default().fg(colors.link_color))
         }
+        WordType::BoldLink => Span::styled(content, Style::default().fg(colors.link_color).bold()),
+        WordType::ItalicLink => {
+            Span::styled(content, Style::default().fg(colors.link_color).italic())
+        }
+        WordType::BoldItalicLink => Span::styled(
+            content,
+            Style::default().fg(colors.link_color).bold().italic(),
+        ),
         WordType::Italic => {
             Span::styled(content, Style::default().fg(colors.italic_color).italic())
         }

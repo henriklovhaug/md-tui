@@ -589,11 +589,48 @@ fn emphasis_word_kind(container: MdParseEnum) -> Option<MdParseEnum> {
     }
 }
 
+/// Emphasis wrapping a link (or a link wrapping emphasis): the word carries
+/// both marks so styling and link selection see one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Emphasis {
+    Bold,
+    Italic,
+    BoldItalic,
+}
+
+impl Emphasis {
+    fn of_container(kind: MdParseEnum) -> Option<Self> {
+        match kind {
+            MdParseEnum::BoldStr => Some(Self::Bold),
+            MdParseEnum::ItalicStr => Some(Self::Italic),
+            MdParseEnum::BoldItalicStr => Some(Self::BoldItalic),
+            _ => None,
+        }
+    }
+
+    fn link_kind(self) -> MdParseEnum {
+        match self {
+            Self::Bold => MdParseEnum::BoldLink,
+            Self::Italic => MdParseEnum::ItalicLink,
+            Self::BoldItalic => MdParseEnum::BoldItalicLink,
+        }
+    }
+}
+
 fn get_leaf_nodes(node: ParseNode) -> Vec<ParseNode> {
+    get_leaf_nodes_ctx(node, false, None)
+}
+
+fn get_leaf_nodes_ctx(
+    node: ParseNode,
+    in_link: bool,
+    emphasis: Option<Emphasis>,
+) -> Vec<ParseNode> {
     let mut leaf_nodes = Vec::new();
 
-    // Insert separator information between links
-    if node.kind() == MdParseEnum::Link {
+    // Insert separator information between links. Only the link container
+    // gets one: separators inside link text would split its word group.
+    if node.kind() == MdParseEnum::Link && !in_link {
         let comp = if node.content().starts_with(' ') {
             ParseNode::new(MdParseEnum::Word, " ".to_owned())
         } else {
@@ -633,11 +670,25 @@ fn get_leaf_nodes(node: ParseNode) -> Vec<ParseNode> {
                 | MdParseEnum::StrikethroughStr
                 | MdParseEnum::CodeStr
         ) {
+            let mut node = node;
+            if let Some(emphasis) = emphasis.filter(|_| node.kind() == MdParseEnum::Link) {
+                node.set_kind(emphasis.link_kind());
+            }
+            if in_link {
+                node.set_kind(match node.kind() {
+                    MdParseEnum::Bold => MdParseEnum::BoldLink,
+                    MdParseEnum::Italic => MdParseEnum::ItalicLink,
+                    MdParseEnum::BoldItalic => MdParseEnum::BoldItalicLink,
+                    kind => kind,
+                });
+            }
             leaf_nodes.push(node);
         }
     } else {
         let emphasis_word = emphasis_word_kind(node.kind());
         let mut prev_emphasis_word = false;
+        let child_in_link = in_link || node.kind() == MdParseEnum::Link;
+        let node_emphasis = Emphasis::of_container(node.kind()).or(emphasis);
         for child in node.children_owned() {
             let is_emphasis_word = emphasis_word.is_some_and(|word| child.kind() == word);
             if prev_emphasis_word && is_emphasis_word && !child.content().starts_with(' ') {
@@ -645,7 +696,12 @@ fn get_leaf_nodes(node: ParseNode) -> Vec<ParseNode> {
                 // without the whitespace that `parse_text` injects elsewhere.
                 leaf_nodes.push(ParseNode::new(MdParseEnum::Word, " ".to_owned()));
             }
-            leaf_nodes.append(&mut get_leaf_nodes(child));
+            let child_emphasis = Emphasis::of_container(child.kind()).or(node_emphasis);
+            leaf_nodes.append(&mut get_leaf_nodes_ctx(
+                child,
+                child_in_link,
+                child_emphasis,
+            ));
             prev_emphasis_word = is_emphasis_word;
         }
     }
@@ -735,6 +791,10 @@ impl ParseNode {
         self.kind
     }
 
+    pub fn set_kind(&mut self, kind: MdParseEnum) {
+        self.kind = kind;
+    }
+
     #[must_use]
     pub fn content(&self) -> &str {
         &self.content
@@ -766,7 +826,9 @@ pub enum MdParseEnum {
     BlockSeparator,
     Bold,
     BoldItalic,
+    BoldItalicLink,
     BoldItalicStr,
+    BoldLink,
     BoldStr,
     Caution,
     Code,
@@ -794,6 +856,7 @@ pub enum MdParseEnum {
     Indent,
     InlineLink,
     Italic,
+    ItalicLink,
     ItalicStr,
     Link,
     LinkData,
@@ -839,7 +902,11 @@ impl From<Rule> for MdParseEnum {
             Rule::critic_markup => Self::CriticMarkup,
             Rule::critic_prefix => Self::CriticPrefix,
             Rule::programming_language => Self::PLanguage,
-            Rule::link_word | Rule::link_line | Rule::link | Rule::wiki_link_word => Self::Link,
+            Rule::link_word
+            | Rule::link_line
+            | Rule::link
+            | Rule::wiki_link_word
+            | Rule::link_star => Self::Link,
             Rule::wiki_link_alone => Self::WikiLink,
             Rule::inline_link | Rule::inline_link_wrapper => Self::InlineLink,
             Rule::o_list_counter | Rule::digit => Self::Digit,
@@ -911,6 +978,8 @@ impl From<Rule> for MdParseEnum {
             | Rule::s_char
             | Rule::WHITESPACE_S
             | Rule::wiki_link
+            | Rule::link_emphasis
+            | Rule::wiki_presentation_char
             | Rule::footnote_ref_container
             | Rule::details_open_tag
             | Rule::details_close_tag
@@ -1293,6 +1362,156 @@ mod tests {
             .expect("paragraph");
         let rendered = component.content_as_lines().join("\n");
         assert_eq!(rendered, "Before one two three four after.");
+    }
+
+    fn paragraph_words(md: &str) -> Vec<(String, WordType)> {
+        let root = parse_markdown(None, md, 80);
+        root.components()
+            .iter()
+            .find(|component| component.kind() == TextNode::Paragraph)
+            .expect("paragraph")
+            .content()
+            .iter()
+            .flatten()
+            .filter(|word| !word.content().is_empty())
+            .map(|word| (word.content().to_owned(), word.kind()))
+            .collect()
+    }
+
+    fn assert_link_selectable(md: &str, expected_words: &[&str]) {
+        let mut root = parse_markdown(None, md, 80);
+        assert_eq!(root.num_links(), 1, "one link in {md:?}");
+        root.select(0).expect("select link");
+        assert_eq!(root.selected(), "https://example.com");
+        assert_eq!(selected_words(&root), expected_words);
+        root.deselect();
+        assert!(
+            root.words()
+                .iter()
+                .any(|word| WordType::is_link_kind(word.kind())),
+            "deselect must restore the link kinds in {md:?}"
+        );
+    }
+
+    #[test]
+    fn bold_containing_a_link_makes_the_link_text_bold() {
+        let words = paragraph_words("Before **bold [link](https://example.com)** after.\n");
+        assert!(words.contains(&("bold".to_owned(), WordType::Bold)));
+        assert!(words.contains(&("link".to_owned(), WordType::BoldLink)));
+    }
+
+    #[test]
+    fn a_link_containing_bold_keeps_the_bold_text_part_of_the_link() {
+        let words = paragraph_words("Before [link **with bold**](https://example.com) after.\n");
+        assert!(
+            words
+                .iter()
+                .any(|(content, kind)| content.trim() == "link" && *kind == WordType::Link)
+        );
+        assert!(
+            words
+                .iter()
+                .any(|(content, kind)| content.trim() == "bold" && *kind == WordType::BoldLink)
+        );
+    }
+
+    #[test]
+    fn italic_containing_a_link_makes_the_link_text_italic() {
+        let words = paragraph_words("Before *italic [link](https://example.com)* after.\n");
+        assert!(words.contains(&("italic".to_owned(), WordType::Italic)));
+        assert!(words.contains(&("link".to_owned(), WordType::ItalicLink)));
+    }
+
+    #[test]
+    fn a_link_containing_italic_keeps_the_italic_text_part_of_the_link() {
+        let words = paragraph_words("[link *with italic*](https://example.com)\n");
+        assert!(
+            words
+                .iter()
+                .any(|(content, kind)| content.trim() == "link" && *kind == WordType::Link)
+        );
+        assert!(
+            words
+                .iter()
+                .any(|(content, kind)| content.trim() == "italic" && *kind == WordType::ItalicLink)
+        );
+    }
+
+    #[test]
+    fn bold_italic_links_work_in_both_directions() {
+        let words = paragraph_words("***bold italic [link](https://example.com)***\n");
+        assert!(words.contains(&("link".to_owned(), WordType::BoldItalicLink)));
+
+        let words = paragraph_words("[***bold italic***](https://example.com)\n");
+        assert!(
+            words
+                .iter()
+                .all(|(_, kind)| matches!(kind, WordType::BoldItalicLink))
+        );
+    }
+
+    #[test]
+    fn a_bold_link_selects_as_one_link() {
+        assert_link_selectable(
+            "Before **bold [link](https://example.com)** after.\n",
+            &["link"],
+        );
+    }
+
+    #[test]
+    fn a_link_with_bold_selects_as_one_link() {
+        assert_link_selectable(
+            "[link **with bold**](https://example.com)\n",
+            &["link ", "with", " ", "bold"],
+        );
+    }
+
+    #[test]
+    fn links_keep_their_order_around_bold_links() {
+        let md = "**a [one](https://example.com)** b [two](https://example.com)\n";
+        let mut root = parse_markdown(None, md, 80);
+        assert_eq!(root.num_links(), 2);
+        root.select(0).expect("select first");
+        assert_eq!(root.selected(), "https://example.com");
+        root.select(1).expect("select second");
+        assert_eq!(root.selected(), "https://example.com");
+    }
+
+    #[test]
+    fn bold_and_italic_links_render_without_the_markup() {
+        let root = parse_markdown(
+            None,
+            "Before **bold [link](https://example.com)** after.\n",
+            80,
+        );
+        let component = root
+            .components()
+            .into_iter()
+            .find(|component| component.kind() == TextNode::Paragraph)
+            .expect("paragraph");
+        assert_eq!(
+            component.content_as_lines().join("\n"),
+            "Before bold link after."
+        );
+    }
+
+    #[test]
+    fn a_lone_asterisk_in_link_text_stays_one_link() {
+        // Regression: `*` no longer matches `link_word`, so the fallback has
+        // to keep the text in a single selectable link.
+        assert_link_selectable("[a * b](https://example.com)\n", &["a ", "*", " ", "b"]);
+    }
+
+    #[test]
+    fn brackets_that_do_not_form_a_link_stay_inside_bold() {
+        let words = paragraph_words("**bold [not a link] text**\n");
+        assert!(
+            words
+                .iter()
+                .all(|(_, kind)| matches!(kind, WordType::Bold | WordType::Normal))
+        );
+        let root = parse_markdown(None, "**bold [not a link] text**\n", 80);
+        assert_eq!(root.num_links(), 0);
     }
 
     #[test]

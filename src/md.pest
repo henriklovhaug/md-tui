@@ -11,7 +11,8 @@ i_char_var_1           = _{ (!(NEWLINE | comment | WHITESPACE_S | "_") ~ ANY)+ }
 i_char_var_2           = _{ (!(NEWLINE | comment | WHITESPACE_S | "*") ~ ANY)+ }
 indent                 =  { WHITESPACE_S* }
 latex_char             = _{ (!(NEWLINE | WHITESPACE_S | "$") ~ ANY)+ }
-link_presentation_char = _{ (!(NEWLINE | WHITESPACE_S | "[" | "]") ~ ANY)+ }
+link_presentation_char = _{ (!(NEWLINE | WHITESPACE_S | "[" | "]" | "*") ~ ANY)+ }
+wiki_presentation_char = _{ (!(NEWLINE | WHITESPACE_S | "[" | "]") ~ ANY)+ }
 link_data_char         = _{ (!(NEWLINE | WHITESPACE_S | "(" | ")") ~ ANY)+ }
 p_char                 = _{ (!(NEWLINE | comment | critic_markup | footnote_ref_container | code | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | latex | WHITESPACE_S | link) ~ ANY)+ }
 s_char                 = _{ (!(NEWLINE | comment | WHITESPACE_S | "~~") ~ ANY)+ }
@@ -40,7 +41,7 @@ link_word              =  { (link_presentation_char | WHITESPACE_S | "(" | ")")+
 strikethrough_word     =  { WHITESPACE_S* ~ s_char+ }
 wiki_link_alone        =  { wiki_link_char+ }
 wiki_link_data         =  { wiki_link_char+ }
-wiki_link_word         =  { (link_presentation_char | WHITESPACE_S)+ }
+wiki_link_word         =  { (wiki_presentation_char | WHITESPACE_S)+ }
 inline_link            =  { inline_link_char+ }
 footnote_ref           =  { (!"]" ~ ANY)+ }
 footnote_ref_container = _{ (NEWLINE | WHITESPACE_S*)? ~ "[^" ~ footnote_ref ~ "]" }
@@ -68,10 +69,10 @@ emphasis_newline = _{
 
 // Lines
 alt_text    = { WHITESPACE_S* ~ alt_word+ }
-bold        = { NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "**" ~ (bold_word | (NEWLINE ~ quote_prefix?))+ ~ "**" }
+bold        = { NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "**" ~ (link | bold_word | (NEWLINE ~ quote_prefix?))+ ~ "**" }
 bold_italic = {
-    (NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "***" ~ (bold_italic_word | (NEWLINE ~ (quote_prefix ~ WHITESPACE_S)?))+ ~ "***")
-  | ((NEWLINE | WHITESPACE_S) ~ WHITESPACE_S* ~ !"\\" ~ "_**" ~ (bold_italic_word | (NEWLINE ~ quote_prefix?))+ ~ "**_")
+    (NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "***" ~ (link | bold_italic_word | (NEWLINE ~ (quote_prefix ~ WHITESPACE_S)?))+ ~ "***")
+  | ((NEWLINE | WHITESPACE_S) ~ WHITESPACE_S* ~ !"\\" ~ "_**" ~ (link | bold_italic_word | (NEWLINE ~ quote_prefix?))+ ~ "**_")
 }
 
 code                  =  { NEWLINE? ~ WHITESPACE_S* ~ ("`" ~ code_word+ ~ "`") | ("```" ~ code_word+ ~ "```") }
@@ -82,7 +83,9 @@ latex                 =  {
     NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "$"+ ~ !" " ~ latex_word ~ (latex_word | (NEWLINE ~ quote_prefix?))* ~ "$"+ ~ !ASCII_ALPHANUMERIC
 }
 link                  =  { NEWLINE? ~ WHITESPACE_S* ~ (link_line | wiki_link | inline_link_wrapper) }
-link_line             = _{ "[" ~ (link_word | NEWLINE)+ ~ "]" ~ "(" ~ link_data+ ~ ")" }
+link_line             = _{ "[" ~ (link_emphasis | link_word | NEWLINE | link_star)+ ~ "]" ~ "(" ~ link_data+ ~ ")" }
+link_emphasis         = _{ bold_italic | bold | italic_var_1 | italic_var_2 }
+link_star             =  { "*" }
 inline_link_wrapper   = _{ !comment ~ "<" ~ !"/" ~ inline_link ~ ">" }
 wiki_link             = _{ ("[[" ~ wiki_link_alone+ ~ "]]") | ("[[" ~ wiki_link_data+ ~ "|" ~ wiki_link_word+ ~ "]]") }
 normal                = _{ word+ }
@@ -101,13 +104,13 @@ critic_markup         = {
 }
 
 italic_var_1 = {
-    (NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "*" ~ (italic_word_var_1 | (emphasis_newline ~ quote_prefix?))+ ~ "*")
-  | ((NEWLINE | WHITESPACE_S) ~ WHITESPACE_S* ~ !"\\" ~ "_" ~ (italic_word_var_1 | (emphasis_newline ~ quote_prefix?))+ ~ "_")
+    (NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "*" ~ (link | italic_word_var_1 | (emphasis_newline ~ quote_prefix?))+ ~ "*")
+  | ((NEWLINE | WHITESPACE_S) ~ WHITESPACE_S* ~ !"\\" ~ "_" ~ (link | italic_word_var_1 | (emphasis_newline ~ quote_prefix?))+ ~ "_")
 }
 
 italic_var_2 = {
-    (NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "*" ~ (italic_word_var_2 | (emphasis_newline ~ quote_prefix?))+ ~ "*")
-  | ((NEWLINE | WHITESPACE_S) ~ WHITESPACE_S* ~ !"\\" ~ "*" ~ (italic_word_var_2 | (emphasis_newline ~ quote_prefix?))+ ~ "*")
+    (NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "*" ~ (link | italic_word_var_2 | (emphasis_newline ~ quote_prefix?))+ ~ "*")
+  | ((NEWLINE | WHITESPACE_S) ~ WHITESPACE_S* ~ !"\\" ~ "*" ~ (link | italic_word_var_2 | (emphasis_newline ~ quote_prefix?))+ ~ "*")
 }
 
 // Two or more spaces before a newline force a line break inside the block.

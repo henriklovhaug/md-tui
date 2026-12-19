@@ -22,6 +22,8 @@ pub enum MetaData {
 pub enum WordType {
     Bold,
     BoldItalic,
+    BoldItalicLink,
+    BoldLink,
     Code,
     CodeBlock(Color),
     CriticComment,
@@ -31,6 +33,7 @@ pub enum WordType {
     FootnoteInline,
     HardBreak,
     Italic,
+    ItalicLink,
     Link,
     LinkData,
     ListMarker,
@@ -39,6 +42,21 @@ pub enum WordType {
     Selected,
     Strikethrough,
     White,
+}
+
+impl WordType {
+    /// Kinds that render as link text and take part in link selection.
+    #[must_use]
+    pub fn is_link_kind(kind: Self) -> bool {
+        matches!(
+            kind,
+            WordType::Link
+                | WordType::FootnoteInline
+                | WordType::BoldLink
+                | WordType::ItalicLink
+                | WordType::BoldItalicLink
+        )
+    }
 }
 
 impl From<MdParseEnum> for WordType {
@@ -61,6 +79,9 @@ impl From<MdParseEnum> for WordType {
             MdParseEnum::Strikethrough => WordType::Strikethrough,
             MdParseEnum::Link | MdParseEnum::WikiLink | MdParseEnum::InlineLink => WordType::Link,
             MdParseEnum::BoldItalic => WordType::BoldItalic,
+            MdParseEnum::BoldLink => WordType::BoldLink,
+            MdParseEnum::ItalicLink => WordType::ItalicLink,
+            MdParseEnum::BoldItalicLink => WordType::BoldItalicLink,
             MdParseEnum::Digit => WordType::ListMarker,
             MdParseEnum::HardBreak => WordType::HardBreak,
             MdParseEnum::Paragraph
