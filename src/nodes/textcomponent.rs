@@ -37,6 +37,32 @@ pub enum TextNode {
 
 pub(crate) const TABLE_CELL_PADDING: u16 = 1;
 
+/// Column alignment of a markdown table, read from the `:` markers of its
+/// separator row (`:---` left, `:---:` center, `---:` right).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TableAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+impl TableAlignment {
+    #[must_use]
+    pub fn from_separator(separator: &str) -> Self {
+        let cell = separator
+            .trim()
+            .trim_start_matches('|')
+            .trim_end_matches('|')
+            .trim();
+        match (cell.starts_with(':'), cell.ends_with(':')) {
+            (true, true) => Self::Center,
+            (false, true) => Self::Right,
+            _ => Self::Left,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TextComponent {
     kind: TextNode,
@@ -1414,4 +1440,40 @@ fn transform_table(component: &mut TextComponent, width: u16) {
 #[must_use]
 pub fn content_entry_len(words: &[Word]) -> usize {
     words.iter().map(|word| display_width(word.content())).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separator_colons_select_the_column_alignment() {
+        assert_eq!(
+            TableAlignment::from_separator("| :--- |"),
+            TableAlignment::Left
+        );
+        assert_eq!(
+            TableAlignment::from_separator(" :---: |"),
+            TableAlignment::Center
+        );
+        assert_eq!(
+            TableAlignment::from_separator(" ---: |"),
+            TableAlignment::Right
+        );
+        assert_eq!(
+            TableAlignment::from_separator(" --- |"),
+            TableAlignment::Left
+        );
+        assert_eq!(TableAlignment::default(), TableAlignment::Left);
+    }
+
+    #[test]
+    fn separator_borders_do_not_count_as_alignment_markers() {
+        assert_eq!(
+            TableAlignment::from_separator("|---|"),
+            TableAlignment::Left
+        );
+        assert_eq!(TableAlignment::from_separator("---|"), TableAlignment::Left);
+        assert_eq!(TableAlignment::from_separator("|-|"), TableAlignment::Left);
+    }
 }

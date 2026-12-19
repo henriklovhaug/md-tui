@@ -15,7 +15,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::{
     nodes::{
         textcomponent::{
-            TABLE_CELL_PADDING, TextComponent, TextNode, content_entry_len, word_wrapping,
+            TABLE_CELL_PADDING, TableAlignment, TextComponent, TextNode, content_entry_len,
+            word_wrapping,
         },
         word::{MetaData, Word, WordType},
     },
@@ -226,6 +227,7 @@ fn table_border_line(
 fn build_table_row_lines(
     row: &[Vec<Word>],
     widths: &[u16],
+    alignments: &[TableAlignment],
     row_height: u16,
     row_style: Option<Style>,
 ) -> Vec<Line<'static>> {
@@ -242,12 +244,22 @@ fn build_table_row_lines(
             for (column_i, cell_lines) in wrapped_cells.iter().enumerate() {
                 spans.push(Span::raw(" ".repeat(TABLE_CELL_PADDING as usize)));
 
-                if let Some(words) = cell_lines.get(line_i) {
-                    spans.extend(words.iter().map(style_word_owned));
+                let alignment = alignments.get(column_i).copied().unwrap_or_default();
 
-                    let padding = widths[column_i] as usize - content_entry_len(words);
-                    if padding > 0 {
-                        spans.push(Span::raw(" ".repeat(padding)));
+                if let Some(words) = cell_lines.get(line_i) {
+                    let padding =
+                        (widths[column_i] as usize).saturating_sub(content_entry_len(words));
+                    let (left, right) = match alignment {
+                        TableAlignment::Left => (0, padding),
+                        TableAlignment::Right => (padding, 0),
+                        TableAlignment::Center => (padding / 2, padding - padding / 2),
+                    };
+                    if left > 0 {
+                        spans.push(Span::raw(" ".repeat(left)));
+                    }
+                    spans.extend(words.iter().map(style_word_owned));
+                    if right > 0 {
+                        spans.push(Span::raw(" ".repeat(right)));
                     }
                 } else {
                     spans.push(Span::raw(" ".repeat(widths[column_i] as usize)));
@@ -267,7 +279,12 @@ fn build_table_row_lines(
         .collect()
 }
 
-fn build_table_lines(content: &[Vec<Word>], widths: &[u16], heights: &[u16]) -> Vec<Line<'static>> {
+fn build_table_lines(
+    content: &[Vec<Word>],
+    widths: &[u16],
+    heights: &[u16],
+    alignments: &[TableAlignment],
+) -> Vec<Line<'static>> {
     let column_count = widths.len();
     let header_style = Style::default()
         .fg(color_config().table_header_fg_color)
@@ -280,6 +297,7 @@ fn build_table_lines(content: &[Vec<Word>], widths: &[u16], heights: &[u16]) -> 
         lines.extend(build_table_row_lines(
             row,
             widths,
+            alignments,
             heights[row_i],
             row_style,
         ));
@@ -692,7 +710,16 @@ fn render_table(
         .scroll_offset()
         .saturating_sub(component.y_offset());
 
-    let mut lines = build_table_lines(component.content(), &widths, &heights);
+    // The separator row is kept as meta info (one word per column); its `:`
+    // markers carry the column alignments.
+    let alignments: Vec<TableAlignment> = component
+        .meta_info()
+        .iter()
+        .filter(|w| w.kind() == WordType::MetaInfo(MetaData::ColumnsCount))
+        .map(|w| TableAlignment::from_separator(w.content()))
+        .collect();
+
+    let mut lines = build_table_lines(component.content(), &widths, &heights, &alignments);
 
     let lines = match clip {
         Clipping::Both => {
@@ -1025,5 +1052,64 @@ mod tests {
         // one-column left padding, and nothing beyond.
         assert_eq!(buf[(9, 0)].symbol(), "x", "last visible text column");
         assert_ne!(buf[(10, 0)].symbol(), "x", "text past the viewport");
+    }
+
+    fn row_text(row: &[Vec<Word>], widths: &[u16], alignments: &[TableAlignment]) -> String {
+        let lines = build_table_row_lines(row, widths, alignments, 1, None);
+        assert_eq!(lines.len(), 1);
+        lines[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    #[test]
+    fn table_cells_are_padded_by_column_alignment() {
+        let widths = [8, 8, 8];
+        let alignments = [
+            TableAlignment::Left,
+            TableAlignment::Center,
+            TableAlignment::Right,
+        ];
+        let row = vec![
+            vec![Word::new("a".to_string(), WordType::Normal)],
+            vec![Word::new("b".to_string(), WordType::Normal)],
+            vec![Word::new("c".to_string(), WordType::Normal)],
+        ];
+
+        // Each cell is 8 wide plus one padding column on each side; the extra
+        // padding lands on the right, split around the content, or on the left.
+        assert_eq!(
+            row_text(&row, &widths, &alignments),
+            "│ a        │    b     │        c │"
+        );
+    }
+
+    #[test]
+    fn a_missing_alignment_defaults_to_left() {
+        let widths = [4];
+        let row = vec![vec![Word::new("a".to_string(), WordType::Normal)]];
+
+        assert_eq!(row_text(&row, &widths, &[]), "│ a    │");
+        assert_eq!(row_text(&row, &widths, &[TableAlignment::Left]), "│ a    │");
+    }
+
+    #[test]
+    fn an_empty_cell_stays_blank_for_every_alignment() {
+        let widths = [4];
+        let row: Vec<Vec<Word>> = vec![Vec::new()];
+
+        for alignment in [
+            TableAlignment::Left,
+            TableAlignment::Center,
+            TableAlignment::Right,
+        ] {
+            assert_eq!(
+                row_text(&row, &widths, &[alignment]),
+                "│      │",
+                "{alignment:?} should pad an empty cell"
+            );
+        }
     }
 }
