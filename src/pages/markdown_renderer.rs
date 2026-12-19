@@ -12,6 +12,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
+    links::{LinkRegion, LinkRegions, is_clickable_url},
     nodes::{
         textcomponent::{
             TABLE_CELL_PADDING, TableAlignment, TextComponent, TextNode, content_entry_len,
@@ -42,9 +43,15 @@ enum Clipping {
     None,
 }
 
-/// Renders one component at its document position, clipped to `area`.
+/// Renders one component at its document position, clipped to `area`, and
+/// records the clickable regions of its external links in `links`.
 /// By reference: cloning the word tree per frame cost more than the drawing.
-pub fn render_text_component(component: &TextComponent, area: Rect, buf: &mut Buffer) {
+pub fn render_text_component(
+    component: &TextComponent,
+    area: Rect,
+    buf: &mut Buffer,
+    links: &mut LinkRegions,
+) {
     // One config fetch per component: styling a word must not take the config
     // lock and copy the palette per word.
     let colors = color_config();
@@ -81,14 +88,14 @@ pub fn render_text_component(component: &TextComponent, area: Rect, buf: &mut Bu
     };
 
     match component.kind_ref() {
-        TextNode::Paragraph => render_paragraph(area, buf, component, clips, &colors),
-        TextNode::Heading => render_heading(area, buf, component, &colors),
-        TextNode::List => render_list(area, buf, component, clips, &colors),
+        TextNode::Paragraph => render_paragraph(area, buf, component, clips, &colors, links),
+        TextNode::Heading => render_heading(area, buf, component, &colors, links),
+        TextNode::List => render_list(area, buf, component, clips, &colors, links),
         TextNode::CodeBlock => render_code_block(area, buf, component, clips, &colors),
-        TextNode::Table(widths, heights) => {
-            render_table(area, buf, component, clips, widths, heights, &colors);
+        TextNode::Table(_, _) => {
+            render_table(area, buf, component, clips, &colors, links);
         }
-        TextNode::Quote => render_quote(area, buf, component, clips, &colors),
+        TextNode::Quote => render_quote(area, buf, component, clips, &colors, links),
         TextNode::LineBreak => (),
         TextNode::HorizontalSeparator => render_horizontal_separator(area, buf),
         TextNode::Image => todo!(),
@@ -96,6 +103,25 @@ pub fn render_text_component(component: &TextComponent, area: Rect, buf: &mut Bu
         TextNode::DetailsSummary { folded, .. } => {
             render_details_summary(area, buf, component, *folded, &colors);
         }
+    }
+}
+
+/// The indices of `content`'s rows the clip keeps.
+fn visible_range(
+    len: usize,
+    height: u16,
+    y_offset: u16,
+    scroll_offset: u16,
+    clip: Clipping,
+) -> Range<usize> {
+    match clip {
+        Clipping::Both => {
+            let top = scroll_offset.saturating_sub(y_offset) as usize;
+            top.min(len)..(top + height as usize).min(len)
+        }
+        Clipping::Upper => len.saturating_sub(height as usize)..len,
+        Clipping::Lower => 0..(height as usize).min(len),
+        Clipping::None => 0..len,
     }
 }
 
@@ -107,17 +133,8 @@ fn visible_rows(
     scroll_offset: u16,
     clip: Clipping,
 ) -> &[Vec<Word>] {
-    // Only the Both arm reads the offsets; the others clip on height alone.
-    let len = content.len();
-    match clip {
-        Clipping::Both => {
-            let top = scroll_offset.saturating_sub(y_offset) as usize;
-            &content[top.min(len)..(top + height as usize).min(len)]
-        }
-        Clipping::Upper => &content[len.saturating_sub(height as usize)..],
-        Clipping::Lower => &content[..(height as usize).min(len)],
-        Clipping::None => content,
-    }
+    let range = visible_range(content.len(), height, y_offset, scroll_offset, clip);
+    &content[range]
 }
 
 fn marked_style(fg: Color, bg: Color) -> Style {
@@ -202,6 +219,219 @@ fn style_word_owned(word: &Word, colors: &ColorConfig) -> Span<'static> {
     style_word_content(word, word.content().to_owned(), colors)
 }
 
+/// Pairs a component's runs of link-kind words with their `LinkData` URLs,
+/// in the order `num_links` and link selection use: each run of consecutive
+/// link-kind words takes the next `LinkData` or `FootnoteInline` entry in
+/// the meta info, just as `link_words_mut` groups them for selection. A run
+/// spans several words for links like `**bold link**`.
+struct LinkScanner<'c> {
+    entries: Vec<(&'c str, bool)>,
+    index: usize,
+}
+
+impl<'c> LinkScanner<'c> {
+    fn new(component: &'c TextComponent) -> Self {
+        let entries = component
+            .meta_info()
+            .iter()
+            .filter(|word| matches!(word.kind(), WordType::LinkData | WordType::FootnoteInline))
+            .map(|word| (word.content(), word.kind() == WordType::LinkData))
+            .collect();
+        Self { entries, index: 0 }
+    }
+
+    /// The URL of the next run of link-kind words when it is a clickable
+    /// external link, `None` otherwise. Every run advances the cursor,
+    /// whether or not it yields a URL, so the pairing with the meta info
+    /// stays intact.
+    fn next_group_url(&mut self) -> Option<&'c str> {
+        let (content, is_url) = *self.entries.get(self.index)?;
+        self.index += 1;
+        if is_url && is_clickable_url(content) {
+            Some(content)
+        } else {
+            None
+        }
+    }
+}
+
+/// The kind `word` renders as, even while selected: the selection swaps the
+/// kind and keeps the original in `previous_type`, and it must not hide a
+/// link from the OSC-8 pass.
+fn resolved_kind(word: &Word) -> WordType {
+    match word.kind() {
+        WordType::Selected => word.previous_type(),
+        kind => kind,
+    }
+}
+
+/// Records the clickable regions of `content`'s rows within `range`, which
+/// render one per buffer row from `(base_x, base_y)` with words laid out
+/// left to right. Rows before `range` are clipped above the viewport: their
+/// links still take their place in the scanner's pairing but render nothing.
+/// A group split across rows by wrapping contributes one region per row
+/// segment.
+fn record_word_links(
+    scanner: &mut LinkScanner,
+    content: &[Vec<Word>],
+    range: Range<usize>,
+    base_x: u16,
+    base_y: u16,
+    links: &mut LinkRegions,
+) {
+    // The region cells of the group currently open: (y, x_start, x_end).
+    let mut group: Vec<(u16, u16, u16)> = Vec::new();
+    let mut in_group = false;
+
+    for (row_i, row) in content.iter().enumerate().take(range.end) {
+        let recorded = row_i >= range.start;
+        let y = base_y.saturating_add(row_i.saturating_sub(range.start) as u16);
+        let mut x = base_x;
+        for word in row {
+            let width = word.content().width() as u16;
+            if WordType::is_link_kind(resolved_kind(word)) {
+                in_group = true;
+                if recorded && width > 0 {
+                    group.push((y, x, x.saturating_add(width - 1)));
+                }
+            } else if in_group {
+                flush_link_group(scanner, &group, links);
+                group.clear();
+                in_group = false;
+            }
+            x = x.saturating_add(width);
+        }
+    }
+    // A group still open at the range's end keeps the cells it has; its
+    // remaining words are clipped below the viewport.
+    if in_group {
+        flush_link_group(scanner, &group, links);
+    }
+}
+
+fn flush_link_group(scanner: &mut LinkScanner, group: &[(u16, u16, u16)], links: &mut LinkRegions) {
+    if let Some(url) = scanner.next_group_url() {
+        for &(y, x_start, x_end) in group {
+            links.push(LinkRegion {
+                y,
+                x_start,
+                x_end,
+                url: url.to_owned(),
+            });
+        }
+    }
+}
+
+/// The URL of each word of one table cell, `None` where the word is not a
+/// clickable external link. Consecutive link-kind words form one group —
+/// matching selection — and each group takes one URL; a group may span the
+/// cell's wrapped lines.
+fn scan_cell_links<'c>(
+    scanner: &mut LinkScanner<'c>,
+    cell_lines: &[Vec<Word>],
+) -> Vec<Vec<Option<&'c str>>> {
+    let mut result: Vec<Vec<Option<&'c str>>> = cell_lines
+        .iter()
+        .map(|words| vec![None; words.len()])
+        .collect();
+    // The (line, word) slots of the group currently open.
+    let mut group: Vec<(usize, usize)> = Vec::new();
+    let mut in_group = false;
+
+    for (line_i, words) in cell_lines.iter().enumerate() {
+        for (word_i, word) in words.iter().enumerate() {
+            if WordType::is_link_kind(resolved_kind(word)) {
+                in_group = true;
+                group.push((line_i, word_i));
+            } else if in_group {
+                flush_cell_group(scanner, &group, &mut result);
+                group.clear();
+                in_group = false;
+            }
+        }
+    }
+    if in_group {
+        flush_cell_group(scanner, &group, &mut result);
+    }
+    result
+}
+
+fn flush_cell_group<'c>(
+    scanner: &mut LinkScanner<'c>,
+    group: &[(usize, usize)],
+    result: &mut [Vec<Option<&'c str>>],
+) {
+    if let Some(url) = scanner.next_group_url() {
+        for &(line, word) in group {
+            result[line][word] = Some(url);
+        }
+    }
+}
+
+/// Advances the scanner past one cell's links without recording URLs: for a
+/// row clipped out of the window, whose links still occupy their place in
+/// the pairing.
+fn skip_cell_links(scanner: &mut LinkScanner, cell: &[Word]) {
+    let mut in_group = false;
+    for word in cell {
+        if WordType::is_link_kind(resolved_kind(word)) {
+            in_group = true;
+        } else if in_group {
+            scanner.next_group_url();
+            in_group = false;
+        }
+    }
+    if in_group {
+        scanner.next_group_url();
+    }
+}
+
+/// The width of the "…▎ " prefix `heading_line` inserts for bar-style
+/// headings: two columns of indent per level past the first, plus "▎ ".
+fn bar_prefix_width(indent: u8) -> u16 {
+    u16::from(indent.saturating_sub(2)) * 2 + 2
+}
+
+/// Records the clickable regions of a heading's single row. `heading_line`
+/// may have replaced the hash prefix with a bar, and a level-1 heading is
+/// centered; both shift where the words land.
+fn record_heading_links(
+    component: &TextComponent,
+    area: Rect,
+    indent: u8,
+    line_width: usize,
+    style: HeadingStyle,
+    links: &mut LinkRegions,
+) {
+    // A heading wider than its area wraps and pushes the rows below it down;
+    // leave those links keyboard-only rather than guess their positions.
+    if line_width > area.width as usize {
+        return;
+    }
+
+    let bars = indent >= 2 && style == HeadingStyle::Bars;
+    let mut base_x = if indent == 1 {
+        // The offset Paragraph centers the line with.
+        area.x + (area.width / 2).saturating_sub(line_width as u16 / 2)
+    } else {
+        area.x
+    };
+    if bars {
+        base_x += bar_prefix_width(indent);
+    }
+
+    // Bars style drops the hash word in favour of the prefix.
+    let row: Vec<Word> = component
+        .content()
+        .iter()
+        .flatten()
+        .skip(usize::from(bars))
+        .cloned()
+        .collect();
+    let mut scanner = LinkScanner::new(component);
+    record_word_links(&mut scanner, &[row], 0..1, base_x, area.y, links);
+}
+
 fn wrap_table_cell(entry: &[Word], width: u16) -> Vec<Vec<Word>> {
     if width == 0 {
         return vec![Vec::new()];
@@ -232,26 +462,49 @@ fn table_border_line(
     Line::from(spans)
 }
 
-fn build_table_row_lines(
+/// Builds the lines of one table row, plus, per line, one URL entry per span
+/// (`None` where the span is not an external link), in span order.
+fn build_table_row_lines<'c>(
     row: &[Vec<Word>],
     widths: &[u16],
     alignments: &[TableAlignment],
     row_height: u16,
     row_style: Option<Style>,
     colors: &ColorConfig,
-) -> Vec<Line<'static>> {
+    scanner: &mut LinkScanner<'c>,
+) -> (Vec<Line<'static>>, Vec<Vec<Option<&'c str>>>) {
     let wrapped_cells = row
         .iter()
         .zip(widths.iter())
         .map(|(entry, width)| wrap_table_cell(entry, *width))
         .collect::<Vec<_>>();
 
+    // Scan the links cell by cell, not line by line: the pairing with the
+    // meta info follows the content's cell-major order, and a cell wrapping
+    // over several lines would otherwise interleave with the next cell's.
+    let cell_urls: Vec<Vec<Vec<Option<&'c str>>>> = row
+        .iter()
+        .zip(widths.iter())
+        .zip(wrapped_cells.iter())
+        .map(|((entry, width), cell_lines)| {
+            if *width == 0 {
+                // Words dropped by the zero-width wrap; advance past their links.
+                skip_cell_links(scanner, entry);
+                vec![Vec::new()]
+            } else {
+                scan_cell_links(scanner, cell_lines)
+            }
+        })
+        .collect();
+
     (0..row_height as usize)
         .map(|line_i| {
             let mut spans = vec![Span::raw("│")];
+            let mut urls: Vec<Option<&'c str>> = vec![None];
 
             for (column_i, cell_lines) in wrapped_cells.iter().enumerate() {
                 spans.push(Span::raw(" ".repeat(TABLE_CELL_PADDING as usize)));
+                urls.push(None);
 
                 let alignment = alignments.get(column_i).copied().unwrap_or_default();
 
@@ -265,48 +518,63 @@ fn build_table_row_lines(
                     };
                     if left > 0 {
                         spans.push(Span::raw(" ".repeat(left)));
+                        urls.push(None);
                     }
-                    spans.extend(words.iter().map(|word| style_word_owned(word, colors)));
+                    for (word, url) in words.iter().zip(&cell_urls[column_i][line_i]) {
+                        spans.push(style_word_owned(word, colors));
+                        urls.push(*url);
+                    }
                     if right > 0 {
                         spans.push(Span::raw(" ".repeat(right)));
+                        urls.push(None);
                     }
                 } else {
                     spans.push(Span::raw(" ".repeat(widths[column_i] as usize)));
+                    urls.push(None);
                 }
 
                 spans.push(Span::raw(" ".repeat(TABLE_CELL_PADDING as usize)));
+                urls.push(None);
                 spans.push(Span::raw("│"));
+                urls.push(None);
             }
 
             let line = Line::from(spans);
-            if let Some(style) = row_style {
+            let line = if let Some(style) = row_style {
                 line.patch_style(style)
             } else {
                 line
-            }
+            };
+            (line, urls)
         })
         .collect()
 }
 
 /// Builds only the table lines within `window`, a range of line indices into
 /// the fully laid-out table. Rows outside the window are never wrapped: a tall
-/// table would otherwise re-wrap every cell on every frame.
-fn build_table_lines(
+/// table would otherwise re-wrap every cell on every frame. Rows clipped
+/// above the window are still scanned for links, so their URLs stay paired
+/// with the right words. Returns the lines plus, per line, one URL entry per
+/// span (empty for border lines).
+fn build_table_lines<'c>(
     content: &[Vec<Word>],
     widths: &[u16],
     heights: &[u16],
     alignments: &[TableAlignment],
     window: Range<usize>,
     colors: &ColorConfig,
-) -> Vec<Line<'static>> {
+    scanner: &mut LinkScanner<'c>,
+) -> (Vec<Line<'static>>, Vec<Vec<Option<&'c str>>>) {
     let column_count = widths.len();
     let header_style = Style::default()
         .fg(colors.table_header_fg_color)
         .bg(colors.table_header_bg_color);
 
     let mut lines = vec![];
+    let mut span_urls: Vec<Vec<Option<&'c str>>> = vec![];
     if window.start == 0 && window.start < window.end {
         lines.push(table_border_line(widths, "╭", "┬", "╮"));
+        span_urls.push(Vec::new());
     }
 
     // Line 0 is the top border; the header row follows it, then its separator.
@@ -326,12 +594,22 @@ fn build_table_lines(
         let to = row_end.min(window.end);
         if from < to {
             let row_style = (row_i == 0).then_some(header_style);
-            let row_lines =
-                build_table_row_lines(row, widths, alignments, row_height, row_style, colors);
+            let (row_lines, row_urls) = build_table_row_lines(
+                row, widths, alignments, row_height, row_style, colors, scanner,
+            );
             lines.extend(row_lines.into_iter().skip(from - row_start).take(to - from));
+            span_urls.extend(row_urls.into_iter().skip(from - row_start).take(to - from));
+        } else {
+            // The row is clipped entirely above the window: it renders
+            // nothing, but its links still occupy their place in the
+            // scanner's pairing.
+            for cell in row {
+                skip_cell_links(scanner, cell);
+            }
         }
         if separator_line >= window.start && separator_line < window.end {
             lines.push(table_border_line(widths, "├", "┼", "┤"));
+            span_urls.push(Vec::new());
         }
 
         cursor = row_end + usize::from(row_i == 0);
@@ -342,9 +620,10 @@ fn build_table_lines(
     let bottom_line = 1 + heights.iter().sum::<u16>() as usize + usize::from(!heights.is_empty());
     if bottom_line >= window.start && bottom_line < window.end {
         lines.push(table_border_line(widths, "╰", "┴", "╯"));
+        span_urls.push(Vec::new());
     }
 
-    lines
+    (lines, span_urls)
 }
 
 fn render_quote(
@@ -353,16 +632,18 @@ fn render_quote(
     component: &TextComponent,
     clip: Clipping,
     colors: &ColorConfig,
+    links: &mut LinkRegions,
 ) {
-    let content = visible_rows(
-        component.content(),
+    let content = component.content();
+    let range = visible_range(
+        content.len(),
         area.height,
         component.y_offset(),
         component.scroll_offset(),
         clip,
     );
 
-    let lines = content
+    let lines = content[range.clone()]
         .iter()
         .map(|c| {
             Line::from(
@@ -403,6 +684,9 @@ fn render_quote(
         width: cmp::min(area.width, GENERAL_CONFIG.width).saturating_sub(1),
         ..area
     };
+
+    let mut scanner = LinkScanner::new(component);
+    record_word_links(&mut scanner, content, range, area.x, area.y, links);
 
     paragraph.render(area, buf);
 }
@@ -466,7 +750,13 @@ fn heading_line<'a>(
     if indent <= 3 { line.bold() } else { line }
 }
 
-fn render_heading(area: Rect, buf: &mut Buffer, component: &TextComponent, colors: &ColorConfig) {
+fn render_heading(
+    area: Rect,
+    buf: &mut Buffer,
+    component: &TextComponent,
+    colors: &ColorConfig,
+    links: &mut LinkRegions,
+) {
     let indent = if let Some(meta) = component.meta_info().first() {
         match meta.kind() {
             WordType::MetaInfo(MetaData::HeadingLevel(e)) => e,
@@ -491,6 +781,7 @@ fn render_heading(area: Rect, buf: &mut Buffer, component: &TextComponent, color
         &levels,
         colors,
     );
+    let line_width = line.width();
     let paragraph = match indent {
         1 => Paragraph::new(line)
             .block(Block::default().style(Style::default().bg(colors.heading_bg_color)))
@@ -499,6 +790,15 @@ fn render_heading(area: Rect, buf: &mut Buffer, component: &TextComponent, color
     };
 
     paragraph.render(area, buf);
+
+    record_heading_links(
+        component,
+        area,
+        indent,
+        line_width,
+        GENERAL_CONFIG.heading_style,
+        links,
+    );
 }
 
 fn render_paragraph(
@@ -507,16 +807,18 @@ fn render_paragraph(
     component: &TextComponent,
     clip: Clipping,
     colors: &ColorConfig,
+    links: &mut LinkRegions,
 ) {
-    let content = visible_rows(
-        component.content(),
+    let content = component.content();
+    let range = visible_range(
+        content.len(),
         area.height,
         component.y_offset(),
         component.scroll_offset(),
         clip,
     );
 
-    let lines = content
+    let lines = content[range.clone()]
         .iter()
         .map(|c| {
             Line::from(
@@ -526,6 +828,9 @@ fn render_paragraph(
             )
         })
         .collect::<Vec<_>>();
+
+    let mut scanner = LinkScanner::new(component);
+    record_word_links(&mut scanner, content, range, area.x, area.y, links);
 
     let paragraph = Paragraph::new(lines);
 
@@ -558,15 +863,17 @@ fn render_list(
     component: &TextComponent,
     clip: Clipping,
     colors: &ColorConfig,
+    links: &mut LinkRegions,
 ) {
-    let content = visible_rows(
-        component.content(),
+    let rows = component.content();
+    let range = visible_range(
+        rows.len(),
         area.height,
         component.y_offset(),
         component.scroll_offset(),
         clip,
     );
-    let content: Vec<ListItem<'_>> = content
+    let content: Vec<ListItem<'_>> = rows[range.clone()]
         .iter()
         .map(|c| -> ListItem<'_> {
             ListItem::new(Line::from(
@@ -576,6 +883,9 @@ fn render_list(
             ))
         })
         .collect();
+
+    let mut scanner = LinkScanner::new(component);
+    record_word_links(&mut scanner, rows, range, area.x, area.y, links);
 
     let list = List::new(content);
     list.render(area, buf);
@@ -833,10 +1143,12 @@ fn render_table(
     buf: &mut Buffer,
     component: &TextComponent,
     clip: Clipping,
-    widths: &[u16],
-    heights: &[u16],
     colors: &ColorConfig,
+    links: &mut LinkRegions,
 ) {
+    let TextNode::Table(widths, heights) = component.kind_ref() else {
+        unreachable!("render_table called for a non-table component");
+    };
     let column_count = widths.len();
 
     if column_count == 0 {
@@ -870,14 +1182,37 @@ fn render_table(
         Clipping::None => 0..total,
     };
 
-    let lines = build_table_lines(
+    let mut scanner = LinkScanner::new(component);
+    let (lines, span_urls) = build_table_lines(
         component.content(),
         widths,
         heights,
         &alignments,
         window,
         colors,
+        &mut scanner,
     );
+
+    // Each line renders one row from `area`, so a span's column is the sum
+    // of the widths of the spans before it.
+    for (line_i, (line, urls)) in lines.iter().zip(&span_urls).enumerate() {
+        let y = area.y.saturating_add(line_i as u16);
+        let mut x = area.x;
+        for (span, url) in line.spans.iter().zip(urls) {
+            if let Some(url) = url {
+                let width = span.width() as u16;
+                if width > 0 {
+                    links.push(LinkRegion {
+                        y,
+                        x_start: x,
+                        x_end: x.saturating_add(width - 1),
+                        url: (*url).to_owned(),
+                    });
+                }
+            }
+            x = x.saturating_add(span.width() as u16);
+        }
+    }
 
     Paragraph::new(lines).render(area, buf);
 }
@@ -1205,7 +1540,18 @@ mod tests {
     }
 
     fn row_text(row: &[Vec<Word>], widths: &[u16], alignments: &[TableAlignment]) -> String {
-        let lines = build_table_row_lines(row, widths, alignments, 1, None, &color_config());
+        let (lines, _) = build_table_row_lines(
+            row,
+            widths,
+            alignments,
+            1,
+            None,
+            &color_config(),
+            &mut LinkScanner {
+                entries: Vec::new(),
+                index: 0,
+            },
+        );
         assert_eq!(lines.len(), 1);
         lines[0]
             .spans
@@ -1225,7 +1571,8 @@ mod tests {
         comp.set_y_offset(0);
         let area = Rect::new(0, 0, width, height);
         let mut buf = Buffer::empty(area);
-        render_text_component(&comp, area, &mut buf);
+        let mut links = LinkRegions::default();
+        render_text_component(&comp, area, &mut buf, &mut links);
         (0..height)
             .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
             .collect()
@@ -1312,5 +1659,265 @@ mod tests {
                 "{alignment:?} should pad an empty cell"
             );
         }
+    }
+
+    // --- Link regions -----------------------------------------------------
+
+    /// The first cell holding `text`, as (x, y).
+    fn find_text(buf: &Buffer, text: &str) -> Option<(u16, u16)> {
+        for y in 0..buf.area.height {
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(byte) = row.find(text) {
+                // The row holds multi-byte symbols (borders, markers), so
+                // the byte offset is not the column.
+                let column = row[..byte].chars().count();
+                return Some((column as u16, y));
+            }
+        }
+        None
+    }
+
+    fn render_document(md: &str, width: u16) -> (Buffer, LinkRegions) {
+        use crate::parser::parse_markdown;
+
+        let markdown = parse_markdown(None, md, width);
+        let area = Rect::new(0, 0, width, markdown.height().max(1));
+        let mut buf = Buffer::empty(area);
+        let mut links = LinkRegions::default();
+        for component in markdown.components() {
+            render_text_component(component, area, &mut buf, &mut links);
+        }
+        (buf, links)
+    }
+
+    #[test]
+    fn paragraph_links_get_regions_over_their_text() {
+        let (buf, links) = render_document("Go to [example](https://example.com) now.\n", 40);
+
+        let (x, y) = find_text(&buf, "example").expect("link text");
+        assert_eq!(links.url_at(x, y), Some("https://example.com"));
+        assert_eq!(links.url_at(x + 6, y), Some("https://example.com"));
+        // The words around it are not part of the link.
+        assert_eq!(links.url_at(x - 1, y), None);
+        assert_eq!(links.url_at(x + 7, y), None);
+    }
+
+    #[test]
+    fn a_bold_link_is_clickable_across_its_words() {
+        let (buf, links) = render_document("Bold [**bold link**](https://b.example) here\n", 40);
+
+        let (x, y) = find_text(&buf, "bold link").expect("link text");
+        assert_eq!(links.url_at(x, y), Some("https://b.example"));
+        assert_eq!(links.url_at(x + 8, y), Some("https://b.example"));
+    }
+
+    #[test]
+    fn internal_and_relative_links_stay_keyboard_only() {
+        let (buf, links) =
+            render_document("[[internal]] [relative](other.md) [anchor](#section)\n", 60);
+
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                assert_eq!(links.url_at(x, y), None, "unexpected region at ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn footnote_references_do_not_shift_link_urls() {
+        let (buf, links) = render_document("Note [^1] and [example](https://example.com).\n", 60);
+
+        let (x, y) = find_text(&buf, "example").expect("link text");
+        assert_eq!(links.url_at(x, y), Some("https://example.com"));
+    }
+
+    #[test]
+    fn a_selected_link_keeps_its_clickable_region() {
+        let mut link_word = Word::new("example".to_string(), WordType::Link);
+        // Selection swaps the kind; the original stays in `previous_type`.
+        link_word.set_kind(WordType::Selected);
+        let mut component = TextComponent::new(
+            TextNode::Paragraph,
+            vec![
+                Word::new("Go ".to_string(), WordType::Normal),
+                link_word,
+                Word::new("https://example.com".to_string(), WordType::LinkData),
+            ],
+        );
+        component.transform(20);
+
+        let area = Rect::new(0, 0, 20, 1);
+        let mut buf = Buffer::empty(area);
+        let mut links = LinkRegions::default();
+        render_text_component(&component, area, &mut buf, &mut links);
+
+        let (x, y) = find_text(&buf, "example").expect("link text");
+        assert_eq!(links.url_at(x, y), Some("https://example.com"));
+    }
+
+    #[test]
+    fn quote_links_are_offset_by_the_quote_column() {
+        let (buf, links) = render_document("> quoted [link](https://q.example)\n", 40);
+
+        let (x, y) = find_text(&buf, "link").expect("link text");
+        // The quote content starts one column in, after the marker.
+        assert_eq!(x, 8);
+        assert_eq!(links.url_at(x, y), Some("https://q.example"));
+    }
+
+    #[test]
+    fn list_links_get_regions_on_their_row() {
+        let (buf, links) = render_document("- item [link](https://l.example)\n", 40);
+
+        let (x, y) = find_text(&buf, "link").expect("link text");
+        assert_eq!(y, 0);
+        assert_eq!(links.url_at(x, y), Some("https://l.example"));
+    }
+
+    #[test]
+    fn table_links_get_regions_over_their_text() {
+        let (buf, links) = render_document(
+            "| H | B |\n| --- | --- |\n| cell | [link](https://t.example) |\n",
+            30,
+        );
+
+        let (x, y) = find_text(&buf, "link").expect("link text");
+        assert_eq!(links.url_at(x, y), Some("https://t.example"));
+        assert_eq!(links.url_at(x + 3, y), Some("https://t.example"));
+        // The other cell is not a link.
+        let (cx, cy) = find_text(&buf, "cell").expect("cell text");
+        assert_eq!(links.url_at(cx, cy), None);
+    }
+
+    #[test]
+    fn a_zero_width_column_does_not_desync_subsequent_link_urls() {
+        // U+200B (zero-width space) as link text gives the first column zero
+        // display width, so its cell wraps to nothing. The scanner must still
+        // advance past that cell's link, or the next column gets the wrong URL.
+        let zwsp = '\u{200B}';
+        let md = format!(
+            "| {zwsp} | Link |\n| --- | --- |\n| [{zwsp}](https://zero.example) | [link](https://two.example) |\n"
+        );
+        let (buf, links) = render_document(&md, 40);
+
+        let (x, y) = find_text(&buf, "link").expect("link text");
+        assert_eq!(links.url_at(x, y), Some("https://two.example"));
+    }
+
+    #[test]
+    fn a_centered_heading_records_links_over_their_text() {
+        let mut component = TextComponent::new(
+            TextNode::Heading,
+            vec![
+                Word::new(String::new(), WordType::MetaInfo(MetaData::HeadingLevel(1))),
+                Word::new("A ".to_string(), WordType::Normal),
+                Word::new("link".to_string(), WordType::Link),
+                Word::new("https://example.com".to_string(), WordType::LinkData),
+            ],
+        );
+        component.transform(20);
+
+        let area = Rect::new(0, 0, 20, 1);
+        let mut buf = Buffer::empty(area);
+        let mut links = LinkRegions::default();
+        render_text_component(&component, area, &mut buf, &mut links);
+
+        // "A link" is 6 wide and Paragraph centers it in 20 columns.
+        let (x, y) = find_text(&buf, "link").expect("link text");
+        assert_eq!((x, y), (9, 0));
+        assert_eq!(links.url_at(x, y), Some("https://example.com"));
+        assert_eq!(links.url_at(x + 3, y), Some("https://example.com"));
+    }
+
+    #[test]
+    fn heading_links_follow_the_heading_style() {
+        let component = TextComponent::new(
+            TextNode::Heading,
+            vec![
+                Word::new(String::new(), WordType::MetaInfo(MetaData::HeadingLevel(2))),
+                Word::new("## ".to_string(), WordType::Normal),
+                Word::new("A ".to_string(), WordType::Normal),
+                Word::new("link".to_string(), WordType::Link),
+                Word::new("https://example.com".to_string(), WordType::LinkData),
+            ],
+        );
+        let area = Rect::new(0, 0, 20, 1);
+
+        // Hashes keeps the hash word: "## A link" puts "link" at column 5.
+        let mut links = LinkRegions::default();
+        record_heading_links(&component, area, 2, 8, HeadingStyle::Hashes, &mut links);
+        assert_eq!(links.url_at(5, 0), Some("https://example.com"));
+
+        // Bars replaces "## " with the 2-column "▎ " prefix.
+        let mut links = LinkRegions::default();
+        record_heading_links(&component, area, 2, 8, HeadingStyle::Bars, &mut links);
+        assert_eq!(links.url_at(4, 0), Some("https://example.com"));
+        assert_eq!(links.url_at(7, 0), Some("https://example.com"));
+        assert_eq!(links.url_at(3, 0), None);
+    }
+
+    #[test]
+    fn links_above_a_scrolled_paragraph_keep_their_urls() {
+        // Two rows, each with its own link; the viewport shows only the
+        // second. The first row's link must still consume its meta entry,
+        // or the second row would get the wrong URL.
+        let mut component = TextComponent::new_formatted(
+            TextNode::Paragraph,
+            vec![
+                vec![
+                    Word::new("first".to_string(), WordType::Normal),
+                    Word::new("one".to_string(), WordType::Link),
+                    Word::new("https://one.example".to_string(), WordType::LinkData),
+                    Word::new(" ".to_string(), WordType::Normal),
+                ],
+                vec![
+                    Word::new("two".to_string(), WordType::Link),
+                    Word::new("https://two.example".to_string(), WordType::LinkData),
+                ],
+            ],
+        );
+        component.set_scroll_offset(1);
+        component.set_y_offset(0);
+
+        let area = Rect::new(0, 0, 10, 1);
+        let mut buf = Buffer::empty(area);
+        let mut links = LinkRegions::default();
+        render_text_component(&component, area, &mut buf, &mut links);
+
+        let (x, y) = find_text(&buf, "two").expect("link text");
+        assert_eq!(links.url_at(x, y), Some("https://two.example"));
+    }
+
+    #[test]
+    fn a_link_wrapped_across_rows_gets_a_region_on_each_row() {
+        let component = TextComponent::new_formatted_with_meta(
+            TextNode::Paragraph,
+            vec![
+                vec![
+                    Word::new("first".to_string(), WordType::Normal),
+                    Word::new("bold".to_string(), WordType::BoldLink),
+                ],
+                vec![
+                    Word::new("link".to_string(), WordType::BoldLink),
+                    Word::new(" rest".to_string(), WordType::Normal),
+                ],
+            ],
+            vec![Word::new(
+                "https://b.example".to_string(),
+                WordType::LinkData,
+            )],
+        );
+
+        let area = Rect::new(0, 0, 10, 2);
+        let mut buf = Buffer::empty(area);
+        let mut links = LinkRegions::default();
+        render_text_component(&component, area, &mut buf, &mut links);
+
+        // "bold" ends row 0 and "link" starts row 1: one group, one URL.
+        assert_eq!(links.url_at(5, 0), Some("https://b.example"));
+        assert_eq!(links.url_at(8, 0), Some("https://b.example"));
+        assert_eq!(links.url_at(0, 1), Some("https://b.example"));
+        assert_eq!(links.url_at(3, 1), Some("https://b.example"));
+        assert_eq!(links.url_at(9, 0), None);
     }
 }

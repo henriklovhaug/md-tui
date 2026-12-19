@@ -87,6 +87,7 @@ impl App {
                 ..self.area
             };
 
+            let mut links = md_tui::links::LinkRegions::default();
             for child in markdown.children() {
                 if let Component::TextComponent(comp) = child {
                     if comp.y_offset().saturating_sub(comp.scroll_offset()) >= area.height
@@ -96,7 +97,7 @@ impl App {
                         continue;
                     }
 
-                    render_text_component(comp, area, frame.buffer_mut());
+                    render_text_component(comp, area, frame.buffer_mut(), &mut links);
                 }
             }
         }

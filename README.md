@@ -25,10 +25,12 @@ files. It focuses on keyboard navigation and functional link navigation.
 
 - Keyboard-driven navigation
 - Internal and external links
+- Clickable external links in terminals supporting OSC-8 hyperlinks
 - File tree for browsing Markdown files
 - Search and link selection modes
 - Copy links, annotations, and code to the system clipboard
-- Sideways scrolling for code blocks wider than the window (`h`/`l` or `<Left>`/`<Right>`)
+- Sideways scrolling for code blocks wider than the window (`h`/`l` or
+  `<Left>`/`<Right>`)
 - Optional image rendering, depending on terminal support
 
 ## Installation
@@ -75,7 +77,7 @@ for configuration options.
 | `n` or `N`       | Jump to next or previous search result                            |
 | `s` or `S`       | Enter select link mode. Different selection strategy              |
 | `D`              | Enter select details mode. Cycle through `<details>` blocks       |
-| `x`              | Enter select code mode. Cycle code, <Left>/<Right> scroll blocks |
+| `x`              | Enter select code mode. Cycle code, <Left>/<Right> scroll blocks  |
 | `X`              | Enter select code mode. Cycle through code blocks only            |
 | `K`              | Hover. Preview link targets without following them                |
 | `y`              | Copy selected link, annotation, or code at the cursor             |
