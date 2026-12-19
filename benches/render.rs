@@ -29,6 +29,17 @@ fn synthetic_list(items: usize) -> String {
     doc
 }
 
+fn synthetic_table(rows: usize) -> String {
+    let mut doc = String::with_capacity(rows * 90 + 80);
+    doc.push_str("| Column one | Column two | Column three |\n| --- | --- | --- |\n");
+    for i in 0..rows {
+        doc.push_str(&format!(
+            "| Value {i} with extra words | Another value {i} that is longer | Yet another value {i} |\n"
+        ));
+    }
+    doc
+}
+
 fn synthetic_giant_code(lines: usize) -> String {
     let mut doc = String::with_capacity(lines * 40 + 20);
     doc.push_str("```rust\n");
@@ -47,6 +58,7 @@ fn documents() -> Vec<(&'static str, String)> {
         // the component count, not a single component's size.
         ("giant list (200K)", synthetic_list(2500)),
         ("giant code (200K)", synthetic_giant_code(5000)),
+        ("table (15K)", synthetic_table(250)),
     ];
     for (name, relative) in [
         ("university notes (7K)", "md_tests/900-lecture1.md"),
