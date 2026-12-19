@@ -196,6 +196,7 @@ The `code_hl_*` keys color the highlighting inside fenced code blocks.
 # General settings
 width = 100 # Set to 0 for full terminal width
 gitignore = false
+scan_depth = 5 # directory levels the file scan descends; 0 removes the limit
 alignment = "left" # "center" | "right"
 help_menu = true # false hides it
 document_header = false # true shows the current document path
