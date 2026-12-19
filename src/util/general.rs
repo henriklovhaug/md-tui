@@ -7,6 +7,7 @@ use serde::Deserialize;
 pub struct GeneralConfig {
     pub width: u16,
     pub gitignore: bool,
+    pub scan_depth: usize,
     pub centering: Centering,
     pub help_menu: bool,
     pub document_header: bool,
@@ -76,6 +77,7 @@ fn general_config(settings: &Config) -> GeneralConfig {
         // width = 0 means "use full terminal width"
         width: if width == 0 { u16::MAX } else { width },
         gitignore: settings.get::<bool>("gitignore").unwrap_or(false),
+        scan_depth: settings.get::<usize>("scan_depth").unwrap_or(5),
         centering: settings
             .get::<Centering>("alignment")
             .unwrap_or(Centering::Left),
@@ -146,6 +148,16 @@ mod tests {
     #[test]
     fn document_header_is_off_by_default() {
         assert!(!shows_document_header(&Config::default()));
+    }
+
+    #[test]
+    fn scan_depth_defaults_to_five() {
+        assert_eq!(general_config(&Config::default()).scan_depth, 5);
+    }
+
+    #[test]
+    fn scan_depth_env_var_overrides_the_default() {
+        assert_eq!(config_from_env("MDT_SCAN_DEPTH", "3").scan_depth, 3);
     }
 
     #[test]

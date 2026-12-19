@@ -13,8 +13,15 @@ use crate::{
 /// Walk the tree rooted at `root`, calling `visit` for every markdown file
 /// found. `visit` returns `false` to stop the walk early. Gitignored files and
 /// directories are skipped (when `enabled`), with nested `.gitignore` files
-/// applying only to their own subtree; symlink loops are skipped.
-fn walk_markdown_files(root: &Path, enabled: bool, mut visit: impl FnMut(&Path) -> bool) {
+/// applying only to their own subtree; symlink loops are skipped. `depth`
+/// limits how many directory levels below `root` the walk lists; `None`
+/// removes the limit.
+fn walk_markdown_files(
+    root: &Path,
+    enabled: bool,
+    depth: Option<usize>,
+    mut visit: impl FnMut(&Path) -> bool,
+) {
     let walk = WalkBuilder::new(root)
         .git_ignore(enabled)
         .git_global(false)
@@ -24,6 +31,7 @@ fn walk_markdown_files(root: &Path, enabled: bool, mut visit: impl FnMut(&Path) 
         .parents(false)
         .hidden(false)
         .follow_links(true)
+        .max_depth(depth)
         .sort_by_file_path(|a, b| a.cmp(b))
         .build();
 
@@ -44,23 +52,36 @@ fn walk_markdown_files(root: &Path, enabled: bool, mut visit: impl FnMut(&Path) 
     }
 }
 
+/// `scan_depth = 0` lifts the depth limit entirely.
+fn scan_depth() -> Option<usize> {
+    match GENERAL_CONFIG.scan_depth {
+        0 => None,
+        depth => Some(depth),
+    }
+}
+
 pub fn find_md_files_channel(tx: Sender<Option<MdFile>>) {
-    walk_markdown_files(Path::new("."), GENERAL_CONFIG.gitignore, |path| {
-        let Some(path_str) = path.to_str() else {
-            return true;
-        };
-        let path_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("UNKNOWN");
-        // If the receiver is gone (the app shut down) stop scanning instead of
-        // panicking the worker thread.
-        tx.send(Some(MdFile::new(
-            path_str.to_string(),
-            path_name.to_string(),
-        )))
-        .is_ok()
-    });
+    walk_markdown_files(
+        Path::new("."),
+        GENERAL_CONFIG.gitignore,
+        scan_depth(),
+        |path| {
+            let Some(path_str) = path.to_str() else {
+                return true;
+            };
+            let path_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("UNKNOWN");
+            // If the receiver is gone (the app shut down) stop scanning instead of
+            // panicking the worker thread.
+            tx.send(Some(MdFile::new(
+                path_str.to_string(),
+                path_name.to_string(),
+            )))
+            .is_ok()
+        },
+    );
 
     let _ = tx.send(None);
 }
@@ -68,17 +89,22 @@ pub fn find_md_files_channel(tx: Sender<Option<MdFile>>) {
 #[must_use]
 pub fn find_md_files() -> FileTree {
     let mut tree = FileTree::new();
-    walk_markdown_files(Path::new("."), GENERAL_CONFIG.gitignore, |path| {
-        let Some(path_str) = path.to_str() else {
-            return true;
-        };
-        let path_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("UNKNOWN");
-        tree.add_file(MdFile::new(path_str.to_string(), path_name.to_string()));
-        true
-    });
+    walk_markdown_files(
+        Path::new("."),
+        GENERAL_CONFIG.gitignore,
+        scan_depth(),
+        |path| {
+            let Some(path_str) = path.to_str() else {
+                return true;
+            };
+            let path_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("UNKNOWN");
+            tree.add_file(MdFile::new(path_str.to_string(), path_name.to_string()));
+            true
+        },
+    );
     tree.sort_name();
     tree
 }
@@ -291,7 +317,7 @@ mod tests {
         std::fs::write(zzz.join("y.md"), "y").expect("write y");
 
         let mut found = Vec::new();
-        walk_markdown_files(&dir, true, |path| {
+        walk_markdown_files(&dir, true, None, |path| {
             found.push(path.file_name().unwrap().to_string_lossy().into_owned());
             true
         });
@@ -593,7 +619,7 @@ your markdown notes, or opening external links from someones README.
         }
 
         let mut found = Vec::new();
-        walk_markdown_files(&root, true, |path| {
+        walk_markdown_files(&root, true, None, |path| {
             if let Ok(rel) = path.strip_prefix(&root) {
                 found.push(rel.to_string_lossy().into_owned());
             }
@@ -658,5 +684,96 @@ your markdown notes, or opening external links from someones README.
     fn gitignore_negation_re_includes_a_file() {
         let found = collect_markdown_files(&["keep.md", "other.md"], "*.md\n!keep.md\n");
         assert_eq!(found, vec!["keep.md"]);
+    }
+
+    // --- scan depth limit --------------------------------------------------
+
+    /// Builds a temporary directory tree, walks it with the given depth limit,
+    /// and returns the sorted relative paths of the markdown files found.
+    fn collect_markdown_files_with_depth(files: &[&str], depth: Option<usize>) -> Vec<String> {
+        let root = unique_temp_dir("depth");
+        for file in files {
+            let path = root.join(file);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create parent");
+            }
+            std::fs::write(path, "content").expect("write file");
+        }
+
+        let mut found = Vec::new();
+        walk_markdown_files(&root, false, depth, |path| {
+            if let Ok(rel) = path.strip_prefix(&root) {
+                found.push(rel.to_string_lossy().into_owned());
+            }
+            true
+        });
+
+        let _ = std::fs::remove_dir_all(&root);
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn scan_depth_limits_how_deep_the_walk_goes() {
+        let files = [
+            "top.md",
+            "a/one.md",
+            "a/b/two.md",
+            "a/b/c/three.md",
+            "a/b/c/d/four.md",
+        ];
+        // Depth 2 covers the root and one level of subdirectories.
+        assert_eq!(
+            collect_markdown_files_with_depth(&files, Some(2)),
+            vec!["a/one.md", "top.md"]
+        );
+        assert_eq!(
+            collect_markdown_files_with_depth(&files, Some(5)),
+            vec![
+                "a/b/c/d/four.md",
+                "a/b/c/three.md",
+                "a/b/two.md",
+                "a/one.md",
+                "top.md",
+            ]
+        );
+        // None removes the limit.
+        assert_eq!(collect_markdown_files_with_depth(&files, None).len(), 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_depth_bounds_cross_linked_symlinks() {
+        // The #277 shape: every package links to every other through
+        // node_modules, so an unlimited walk revisits the same trees
+        // combinatorially through the mesh.
+        let root = unique_temp_dir("crosslink");
+        for package in 0..4 {
+            let dir = root.join(format!("p{package}"));
+            std::fs::create_dir_all(dir.join("node_modules")).expect("mkdir package");
+            std::fs::write(dir.join("doc.md"), "# Test").expect("write doc");
+        }
+        for package in 0..4 {
+            for other in 0..4 {
+                if package != other {
+                    std::os::unix::fs::symlink(
+                        format!("../../p{other}"),
+                        root.join(format!("p{package}/node_modules/p{other}")),
+                    )
+                    .expect("symlink package");
+                }
+            }
+        }
+
+        let mut found = 0;
+        walk_markdown_files(&root, false, Some(3), |_| {
+            found += 1;
+            true
+        });
+        let _ = std::fs::remove_dir_all(&root);
+
+        // One hop through node_modules is the most the depth allows; without
+        // the limit every chain through the mesh is walked.
+        assert!(found < 50, "{found} markdown files through the mesh");
     }
 }
