@@ -1591,12 +1591,14 @@ Last.
     fn row_showing(markdown: &mut ComponentRoot, text: &str) -> u16 {
         use ratatui::{buffer::Buffer, layout::Rect};
 
+        use crate::links::LinkRegions;
         use crate::pages::markdown_renderer::render_text_component;
         markdown.set_scroll(0);
         let area = Rect::new(0, 0, 80, markdown.height());
         let mut buffer = Buffer::empty(area);
+        let mut links = LinkRegions::default();
         for component in markdown.components() {
-            render_text_component(component, area, &mut buffer);
+            render_text_component(component, area, &mut buffer, &mut links);
         }
         (0..area.height)
             .find(|&row| {
@@ -1959,8 +1961,9 @@ Last.
 
         let area = Rect::new(0, 0, 40, markdown.height());
         let mut buffer = Buffer::empty(area);
+        let mut links = crate::links::LinkRegions::default();
         for component in markdown.components() {
-            render_text_component(component, area, &mut buffer);
+            render_text_component(component, area, &mut buffer, &mut links);
         }
 
         let rows: Vec<String> = (0..area.height)

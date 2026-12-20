@@ -80,6 +80,7 @@ fn frame_render(c: &mut Criterion) {
             let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
             b.iter(|| {
                 markdown.set_scroll(0);
+                let mut links = md_tui::links::LinkRegions::default();
                 terminal
                     .draw(|f| {
                         let area = f.area();
@@ -97,6 +98,7 @@ fn frame_render(c: &mut Criterion) {
                                     comp,
                                     area,
                                     f.buffer_mut(),
+                                    &mut links,
                                 );
                             }
                         }

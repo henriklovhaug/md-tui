@@ -4,11 +4,13 @@ use std::{
     fs::read_to_string,
     io::{self, IsTerminal, Read},
     panic,
+    rc::Rc,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
+use md_tui::links::{HyperlinkBackend, LinkTerminal, SharedLinkRegions, shared_link_regions};
 use md_tui::nodes::root::{Component, ComponentRoot, heading_at_offset};
 use md_tui::nodes::textcomponent::TextNode;
 use md_tui::pages::file_explorer::{FileTree, MdFile};
@@ -34,7 +36,8 @@ use crossterm::{
 use md_tui::util::themes::{ThemeChooser, ThemeMode};
 use notify::{Config, PollWatcher, Watcher};
 use ratatui::{
-    DefaultTerminal, Frame,
+    Frame, Terminal,
+    backend::CrosstermBackend,
     layout::Rect,
     style::{Modifier, Style, Stylize},
     text::{Line, Span, Text},
@@ -61,24 +64,64 @@ fn main() -> Result<(), Box<dyn Error>> {
         std::process::exit(0);
     }
 
-    let mut terminal = ratatui::init();
+    let link_regions = shared_link_regions();
+
+    enable_raw_mode()?;
+    let mut terminal = match setup_terminal(Rc::clone(&link_regions)) {
+        Ok(terminal) => terminal,
+        Err(err) => {
+            // Undo the raw mode and alternate screen before giving up.
+            let _ = restore_terminal();
+            return Err(err.into());
+        }
+    };
 
     // create app and run it
     let tick_rate = Duration::from_millis(100);
     let app = App::default();
-    let res = run_app(&mut terminal, app, tick_rate);
+    let res = run_app(&mut terminal, app, tick_rate, link_regions);
 
-    // restore terminal
-    ratatui::restore();
+    // Restore unconditionally: a failure in one step must not skip the other.
+    let restore_err = restore_terminal();
 
     if let Err(err) = res {
         println!("{err:?}");
     }
 
+    if let Some(err) = restore_err {
+        return Err(err.into());
+    }
+
     Ok(())
 }
 
-fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) -> io::Result<()> {
+fn setup_terminal(link_regions: SharedLinkRegions) -> io::Result<LinkTerminal> {
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    Terminal::new(HyperlinkBackend::new(
+        CrosstermBackend::new(io::stdout()),
+        link_regions,
+    ))
+}
+
+/// Disables raw mode and leaves the alternate screen, running both steps even
+/// if one fails; returns the first error, if any.
+fn restore_terminal() -> Option<io::Error> {
+    let mut err = None;
+    if let Err(e) = disable_raw_mode() {
+        err = Some(e);
+    }
+    if let Err(e) = execute!(io::stdout(), LeaveAlternateScreen) {
+        err.get_or_insert(e);
+    }
+    err
+}
+
+fn run_app(
+    terminal: &mut LinkTerminal,
+    mut app: App,
+    tick_rate: Duration,
+    link_regions: SharedLinkRegions,
+) -> io::Result<()> {
     let (f_tx, f_rx) = mpsc::channel::<Option<MdFile>>();
 
     thread::spawn(move || find_md_files_channel(f_tx.clone()));
@@ -204,9 +247,12 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
         app.help_box.set_mode(app.mode);
 
         let draw_frame = |f: &mut Frame| {
+            // The regions belong to this frame; the backend reads them while
+            // writing the diff.
+            link_regions.borrow_mut().clear();
             match app.mode {
                 Mode::View => {
-                    render_markdown(f, &app, &mut markdown);
+                    render_markdown(f, &app, &mut markdown, &link_regions);
                 }
                 Mode::FileTree => {
                     if !file_tree.loaded() {
@@ -320,6 +366,9 @@ fn run_app(terminal: &mut DefaultTerminal, mut app: App, tick_rate: Duration) ->
                     }
                     // Read before the key: `e` ends a placement and its lead rows.
                     terminal.draw(|f| {
+                        // This frame is not the document; stale link regions
+                        // must not wrap its diff.
+                        link_regions.borrow_mut().clear();
                         open_editor(f, &mut app, markdown.file_name(), previous_source_line);
                     })?;
                 }
@@ -709,7 +758,12 @@ fn event_targets_file(paths: &[std::path::PathBuf], open_file: Option<&str>) -> 
         .any(|path| path == std::path::Path::new(open_file))
 }
 
-fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
+fn render_markdown(
+    f: &mut Frame,
+    app: &App,
+    markdown: &mut ComponentRoot,
+    link_regions: &SharedLinkRegions,
+) {
     let size = f.area();
 
     let x = match GENERAL_CONFIG.centering {
@@ -753,6 +807,7 @@ fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
     let selection_active =
         app.selected || app.details_selected || app.annotation_selected || app.code_selected;
 
+    let mut regions = link_regions.borrow_mut();
     for child in markdown.children_mut() {
         match child {
             Component::TextComponent(comp) => {
@@ -776,7 +831,7 @@ fn render_markdown(f: &mut Frame, app: &App, markdown: &mut ComponentRoot) {
                     continue;
                 }
 
-                render_text_component(comp, text_area, f.buffer_mut());
+                render_text_component(comp, text_area, f.buffer_mut(), &mut regions);
             }
             Component::Image(img) => {
                 if img.y_offset().saturating_sub(img.scroll_offset()) >= text_area.height
@@ -980,8 +1035,9 @@ mod tests {
         }
         markdown.set_scroll(app.vertical_scroll);
         let mut terminal = Terminal::new(TestBackend::new(60, height)).expect("test terminal");
+        let link_regions = md_tui::links::shared_link_regions();
         terminal
-            .draw(|frame| render_markdown(frame, &app, &mut markdown))
+            .draw(|frame| render_markdown(frame, &app, &mut markdown, &link_regions))
             .expect("draw document");
         let rows = buffer_rows(&terminal);
         (app, markdown, rows)
