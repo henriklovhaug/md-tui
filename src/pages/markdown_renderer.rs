@@ -190,6 +190,7 @@ fn style_word_content<'a>(
         WordType::Italic => {
             Span::styled(content, Style::default().fg(colors.italic_color).italic())
         }
+        WordType::LaTeX => Span::styled(content, Style::default().fg(colors.latex_color)),
         WordType::Bold => Span::styled(content, Style::default().fg(colors.bold_color).bold()),
         WordType::Strikethrough | WordType::Footnote => Span::styled(
             content,

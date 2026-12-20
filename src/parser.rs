@@ -145,7 +145,9 @@ fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex) -> ParseNode {
             .take_while(|line| line.trim().is_empty())
             .count();
     let source_lines = first_line..first_line + pair.as_str().trim().lines().count().max(1);
-    let mut content = if pair.as_rule() == Rule::code_line {
+    let mut content = if pair.as_rule() == Rule::latex {
+        convert_latex(pair.as_str())
+    } else if pair.as_rule() == Rule::code_line {
         pair.as_str().replace('\t', "    ")
     } else if pair.as_rule() == Rule::hard_break {
         String::new()
@@ -163,9 +165,75 @@ fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex) -> ParseNode {
         content.retain(|c| c != '\r');
     }
     let mut component = ParseNode::new_at_lines(pair.as_rule().into(), content, source_lines);
-    let children = parse_node_children(pair.into_inner(), lines);
-    component.add_children(children);
+    // A latex node carries the whole formula, converted as a unit so multi-word
+    // expressions stay intact; its latex_word chunks would split it apart.
+    if pair.as_rule() != Rule::latex {
+        let children = parse_node_children(pair.into_inner(), lines);
+        component.add_children(children);
+    }
     component
+}
+
+/// Render a matched `$...$`/`$$...$$` formula as Unicode text. The raw span
+/// still carries the delimiters and any whitespace that separated the formula
+/// from the preceding word; that leading whitespace is preserved so the
+/// rendered formula keeps its spacing in the surrounding text.
+fn convert_latex(raw: &str) -> String {
+    let leading_space = raw.starts_with([' ', '\t']);
+    let inner = raw
+        .trim()
+        .trim_start_matches('$')
+        .trim_end_matches('$')
+        .trim();
+    if exceeds_math_nesting(inner) {
+        return raw.to_string();
+    }
+    let converted = latex_to_unicode::latex_to_unicode(inner);
+    if leading_space && !converted.is_empty() {
+        format!(" {converted}")
+    } else {
+        converted
+    }
+}
+
+/// The conversion parser recurses per nested group or environment, so a
+/// malicious formula can overflow the stack. Genuine formulas nest shallowly;
+/// beyond this depth the formula is left as literal text instead.
+const MAX_MATH_NESTING: usize = 64;
+
+fn exceeds_math_nesting(formula: &str) -> bool {
+    let mut depth = 0usize;
+    let mut chars = formula.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' => {
+                depth += 1;
+                if depth > MAX_MATH_NESTING {
+                    return true;
+                }
+            }
+            '}' => depth = depth.saturating_sub(1),
+            '\\' => {
+                let word: String = chars
+                    .clone()
+                    .take_while(|c| c.is_alphabetic())
+                    .take(5)
+                    .collect();
+                match word.as_str() {
+                    "begin" => {
+                        depth += 1;
+                        if depth > MAX_MATH_NESTING {
+                            return true;
+                        }
+                    }
+                    "end" => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn parse_node_children(pair: Pairs<'_, Rule>, lines: &LineIndex) -> Vec<ParseNode> {
@@ -897,6 +965,7 @@ pub enum MdParseEnum {
     Italic,
     ItalicLink,
     ItalicStr,
+    Latex,
     Link,
     LinkData,
     ListContainer,
@@ -988,7 +1057,6 @@ impl From<Rule> for MdParseEnum {
             | Rule::wiki_link_char
             | Rule::normal
             | Rule::t_normal
-            | Rule::latex
             | Rule::comment
             | Rule::txt
             | Rule::task_marker
@@ -999,6 +1067,7 @@ impl From<Rule> for MdParseEnum {
             | Rule::emphasis_newline
             | Rule::list_prefix
             | Rule::forbidden_sentence_prefix => Self::Paragraph,
+            Rule::latex => Self::Latex,
             Rule::image => Self::Image,
             Rule::alt_word | Rule::alt_text => Self::AltText,
             Rule::footnote_ref => Self::FootnoteRef,
@@ -1082,6 +1151,124 @@ mod tests {
                 word.content()
             );
         }
+    }
+
+    #[test]
+    fn latex_renders_as_unicode() {
+        // Inline math becomes readable Unicode and carries its own word type.
+        let markdown = parse_markdown(None, "Energy is $E = mc^2$.\n", 80);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains("E = mc²"), "got: {text:?}");
+        assert!(
+            markdown.words().iter().any(|w| w.kind() == WordType::LaTeX),
+            "no LaTeX-typed word in {text:?}"
+        );
+    }
+
+    #[test]
+    fn latex_keeps_spacing_with_surrounding_text() {
+        // A formula must not fuse with the words around it.
+        let markdown = parse_markdown(None, "Inline $x^2$ math\n", 80);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains("Inline x² math"), "got: {text:?}");
+    }
+
+    #[test]
+    fn display_latex_renders_as_unicode() {
+        let single = parse_markdown(None, "$$\\sum_{i=1}^n i$$\n", 80);
+        let text: String = single.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains("∑"), "single-line display: {text:?}");
+
+        // The block form with a newline right after the opening delimiters.
+        let block = parse_markdown(None, "$$\n\\int_0^1 x^2 dx\n$$\n", 80);
+        let text: String = block.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains("∫"), "multi-line display: {text:?}");
+    }
+
+    #[test]
+    fn latex_converts_inside_tables_and_quotes() {
+        let table = parse_markdown(
+            None,
+            "| Sym | Value |\n| :--- | :--- |\n| pi | $\\pi$ |\n",
+            80,
+        );
+        let text: String = table.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains("π"), "table math: {text:?}");
+
+        let quote = parse_markdown(None, "> Note: $x^2$ holds.\n", 80);
+        let text: String = quote.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains("x²"), "quote math: {text:?}");
+    }
+
+    #[test]
+    fn latex_leaves_code_and_currency_alone() {
+        // Code spans, code blocks, and currency keep their literal `$`.
+        let inline = parse_markdown(None, "Use `$x^2$` here.\n", 80);
+        let text: String = inline.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains("$x^2$"), "inline code converted: {text:?}");
+
+        let block = parse_markdown(None, "```\n$x^2$\n```\n", 80);
+        let text: String = block.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains("$x^2$"), "code block converted: {text:?}");
+
+        let currency = parse_markdown(None, "It costs $5 today.\n", 80);
+        let text: String = currency.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains("$5"), "currency converted: {text:?}");
+    }
+
+    #[test]
+    fn latex_handles_malformed_formulas_without_panicking() {
+        // The grammar guarantees a non-empty formula, but braces and commands
+        // can be unbalanced or unknown; rendering must degrade, never panic.
+        for doc in [
+            "$x$\n",
+            "$\\frac{a}$\n",
+            "$\\sqrt{}$\n",
+            "$\\sqrt[$\n",
+            "$\\hat{\\sqrt{a}$\n",
+            "$\\text{unclosed$\n",
+            "$\\left($\n",
+            "$\\begin{cases} x$\n",
+        ] {
+            let markdown = parse_markdown(None, doc, 80);
+            let _text: String = markdown.words().iter().map(|w| w.content()).collect();
+        }
+    }
+
+    #[test]
+    fn latex_leaves_pathologically_nested_formulas_literal() {
+        // The conversion parser recurses per nested group or environment, so
+        // deep input would overflow the stack. It must degrade to literal text
+        // instead; a crash here would abort the whole test process.
+        let braces = "$".to_string() + &"{".repeat(10_000) + "$\n";
+        let markdown = parse_markdown(None, &braces, 80);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains('{'), "deep braces were converted: {text:?}");
+
+        let begins = "$".to_string() + &r"\begin{pmatrix}".repeat(2_000) + "$\n";
+        let markdown = parse_markdown(None, &begins, 80);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(
+            text.contains("begin"),
+            "deep environments were converted: {text:?}"
+        );
+    }
+
+    #[test]
+    fn latex_still_converts_realistically_nested_formulas() {
+        // Ten levels of nesting is far beyond genuine formulas but must convert.
+        let mut deep = String::from("x");
+        for _ in 0..10 {
+            deep = format!("\\frac{{{deep}}}{{2}}");
+        }
+        let doc = format!("${deep}$\n");
+        let markdown = parse_markdown(None, &doc, 80);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(
+            text.contains('/'),
+            "nested fractions not converted: {text:?}"
+        );
+        assert!(!text.contains("\\frac"), "raw command leaked: {text:?}");
     }
 
     #[test]
