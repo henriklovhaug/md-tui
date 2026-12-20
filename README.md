@@ -206,6 +206,7 @@ file_tree_details = false # true shows each file's modified time and size in the
 file_tree_directory_header = false # true shows the browsing directory in the file tree
 document_header_full_path = false # true shows the absolute document path, with or without document_header
 heading_style = "hashes" # "bars" renders H2-H6 with indented accent bars
+big_headings = false # true renders H1 headings as double-height block text
 scrollbar = true # false hides the document position indicator
 image_max_height = 20 # maximum terminal rows used by an inline image
 remember_position = true # restore recently viewed documents at their last position

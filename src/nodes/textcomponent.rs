@@ -10,7 +10,7 @@ use tree_sitter_highlight::HighlightEvent;
 use crate::{
     highlight::{HighlightInfo, highlight_code},
     nodes::word::MetaData,
-    util::colors::highlight_colors,
+    util::{colors::highlight_colors, general::GENERAL_CONFIG},
 };
 
 use super::word::{Word, WordType};
@@ -36,6 +36,21 @@ pub enum TextNode {
 }
 
 pub(crate) const TABLE_CELL_PADDING: u16 = 1;
+
+/// Glyph rows of a big (double-height) heading: the 8-row font at half height
+/// or quadrant pixels. The component adds one blank row above them.
+pub const BIG_HEADING_HEIGHT: u16 = 4;
+
+/// Blank rows above the big heading's glyph.
+pub const BIG_HEADING_PADDING: u16 = 1;
+
+/// Columns one character of big heading text occupies at half-height pixels,
+/// the roomy size used when the title fits.
+pub const BIG_HEADING_CHAR_WIDTH: usize = 8;
+
+/// Columns one character occupies at quadrant pixels, the compact size that
+/// fits twice as many characters.
+pub const BIG_HEADING_CHAR_WIDTH_COMPACT: usize = 4;
 
 /// Column alignment of a markdown table, read from the `:` markers of its
 /// separator row (`:---` left, `:---:` center, `---:` right).
@@ -74,6 +89,9 @@ pub struct TextComponent {
     /// Horizontal (sideways) scroll offset, used when a code block is wider
     /// than the viewport. Only meaningful for a focused `CodeBlock`.
     h_scroll: u16,
+    /// Whether a `Heading` renders as big (double-height) text; decided by
+    /// `transform` so the layout height and the renderer agree.
+    big_heading: bool,
     focused: bool,
     focused_index: usize,
     owning_details_ids: Vec<u32>,
@@ -110,6 +128,7 @@ impl TextComponent {
             offset: 0,
             scroll_offset: 0,
             h_scroll: 0,
+            big_heading: false,
             focused: false,
             focused_index: 0,
             owning_details_ids: Vec::new(),
@@ -151,6 +170,7 @@ impl TextComponent {
             offset: 0,
             scroll_offset: 0,
             h_scroll: 0,
+            big_heading: false,
             focused: false,
             focused_index: 0,
             owning_details_ids: Vec::new(),
@@ -357,6 +377,45 @@ impl TextComponent {
 
     pub fn set_h_scroll(&mut self, offset: u16) {
         self.h_scroll = offset;
+    }
+
+    /// Whether this heading renders as big (double-height) text; set by
+    /// [`TextComponent::transform`].
+    #[must_use]
+    pub fn is_big_heading(&self) -> bool {
+        self.big_heading
+    }
+
+    /// The heading's level from its meta info, defaulting to 1.
+    fn heading_level(&self) -> u8 {
+        self.meta_info
+            .iter()
+            .find_map(|word| match word.kind() {
+                WordType::MetaInfo(MetaData::HeadingLevel(level)) => Some(level),
+                _ => None,
+            })
+            .unwrap_or(1)
+    }
+
+    /// The heading's title with its hash prefix stripped.
+    #[must_use]
+    pub fn heading_title(&self) -> String {
+        self.content_as_lines()
+            .join(" ")
+            .trim_start_matches('#')
+            .trim()
+            .to_owned()
+    }
+
+    /// Whether the component renders as a big heading: the option enabled, a
+    /// level-1 heading, and even the compact double-width glyphs fitting
+    /// `width`.
+    fn fits_big_heading(&self, width: u16, enabled: bool) -> bool {
+        if !enabled || !matches!(self.kind, TextNode::Heading) || self.heading_level() != 1 {
+            return false;
+        }
+        display_width(&self.heading_title()).saturating_mul(BIG_HEADING_CHAR_WIDTH_COMPACT)
+            <= width as usize
     }
 
     #[must_use]
@@ -748,7 +807,15 @@ impl TextComponent {
             TextNode::Paragraph | TextNode::Quote => {
                 transform_paragraph(self, width);
             }
-            TextNode::LineBreak | TextNode::Heading | TextNode::DetailsSummary { .. } => {
+            TextNode::Heading => {
+                self.big_heading = self.fits_big_heading(width, GENERAL_CONFIG.big_headings);
+                self.height = if self.big_heading {
+                    BIG_HEADING_HEIGHT + BIG_HEADING_PADDING
+                } else {
+                    1
+                };
+            }
+            TextNode::LineBreak | TextNode::DetailsSummary { .. } => {
                 self.height = 1;
             }
             TextNode::Table(_, _) => {
@@ -1583,5 +1650,40 @@ mod tests {
             widest <= 29,
             "diagram lines must fit the 30-column document, got {widest}"
         );
+    }
+
+    fn heading_component(level: u8, title: &str) -> TextComponent {
+        TextComponent::new_formatted_with_meta(
+            TextNode::Heading,
+            vec![vec![
+                Word::new("# ".to_string(), WordType::Normal),
+                Word::new(title.to_string(), WordType::Normal),
+            ]],
+            vec![Word::new(
+                String::new(),
+                WordType::MetaInfo(MetaData::HeadingLevel(level)),
+            )],
+        )
+    }
+
+    #[test]
+    fn a_level_1_heading_renders_big_only_when_enabled_and_it_fits() {
+        let heading = heading_component(1, "Hi");
+        assert!(heading.fits_big_heading(100, true));
+        assert!(!heading.fits_big_heading(100, false));
+        // Two characters at the compact four columns each need eight.
+        assert!(!heading.fits_big_heading(7, true));
+        assert!(heading.fits_big_heading(8, true));
+    }
+
+    #[test]
+    fn deeper_headings_never_render_big() {
+        assert!(!heading_component(2, "Hi").fits_big_heading(100, true));
+    }
+
+    #[test]
+    fn heading_title_strips_the_hash_prefix() {
+        let heading = heading_component(1, "Hello World");
+        assert_eq!(heading.heading_title(), "Hello World");
     }
 }

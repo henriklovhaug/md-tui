@@ -11,12 +11,14 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
+use tui_big_text::{BigText, PixelSize};
+
 use crate::{
     links::{LinkRegion, LinkRegions, is_clickable_url},
     nodes::{
         textcomponent::{
-            TABLE_CELL_PADDING, TableAlignment, TextComponent, TextNode, content_entry_len,
-            word_wrapping,
+            BIG_HEADING_CHAR_WIDTH, BIG_HEADING_HEIGHT, BIG_HEADING_PADDING, TABLE_CELL_PADDING,
+            TableAlignment, TextComponent, TextNode, content_entry_len, word_wrapping,
         },
         word::{MetaData, Word, WordType},
     },
@@ -89,7 +91,7 @@ pub fn render_text_component(
 
     match component.kind_ref() {
         TextNode::Paragraph => render_paragraph(area, buf, component, clips, &colors, links),
-        TextNode::Heading => render_heading(area, buf, component, &colors, links),
+        TextNode::Heading => render_heading(area, buf, component, clips, &colors, links),
         TextNode::List => render_list(area, buf, component, clips, &colors, links),
         TextNode::CodeBlock => render_code_block(area, buf, component, clips, &colors),
         TextNode::Table(_, _) => {
@@ -754,9 +756,17 @@ fn render_heading(
     area: Rect,
     buf: &mut Buffer,
     component: &TextComponent,
+    clip: Clipping,
     colors: &ColorConfig,
     links: &mut LinkRegions,
 ) {
+    if component.is_big_heading() {
+        // The pixel-font layout makes word positions untrackable, so a big
+        // heading's links stay keyboard-only.
+        render_big_heading(area, buf, &component.heading_title(), clip, colors);
+        return;
+    }
+
     let indent = if let Some(meta) = component.meta_info().first() {
         match meta.kind() {
             WordType::MetaInfo(MetaData::HeadingLevel(e)) => e,
@@ -799,6 +809,86 @@ fn render_heading(
         GENERAL_CONFIG.heading_style,
         links,
     );
+}
+
+/// The pixel size a big heading's title gets: the roomy half-height pixels
+/// while they fit the area, the compact quadrant pixels (still
+/// [`BIG_HEADING_HEIGHT`] rows, but half the width per character) beyond
+/// that.
+fn big_heading_pixel_size(title: &str, area_width: u16) -> PixelSize {
+    let title_width = title.width();
+    if title_width.saturating_mul(BIG_HEADING_CHAR_WIDTH) <= area_width as usize {
+        PixelSize::HalfHeight
+    } else {
+        PixelSize::Quadrant
+    }
+}
+
+/// The heading's big-text widget: the 8-row font at half-height or quadrant
+/// pixels, so each glyph is [`BIG_HEADING_HEIGHT`] rows tall.
+fn big_heading_widget<'a>(title: &'a str, area_width: u16, colors: &ColorConfig) -> BigText<'a> {
+    BigText::builder()
+        .pixel_size(big_heading_pixel_size(title, area_width))
+        .style(Style::default().fg(colors.heading_fg_color))
+        .alignment(Alignment::Center)
+        .lines(vec![Line::from(title)])
+        .build()
+}
+
+fn render_big_heading(
+    area: Rect,
+    buf: &mut Buffer,
+    title: &str,
+    clip: Clipping,
+    colors: &ColorConfig,
+) {
+    if area.height == 0 {
+        return;
+    }
+
+    // The component's first row is blank breathing space; the glyph follows
+    // it. Clipped above the viewport, the area holds only the component's
+    // bottom rows.
+    let skip = match clip {
+        Clipping::Both | Clipping::Upper => BIG_HEADING_HEIGHT
+            .saturating_add(BIG_HEADING_PADDING)
+            .saturating_sub(area.height),
+        Clipping::Lower | Clipping::None => 0,
+    };
+    if skip == 0 {
+        let block = Block::default().style(Style::default().bg(colors.heading_bg_color));
+        block.render(area, buf);
+        let glyph_area = Rect {
+            y: area.y.saturating_add(BIG_HEADING_PADDING),
+            height: area.height.saturating_sub(BIG_HEADING_PADDING),
+            ..area
+        };
+        big_heading_widget(title, area.width, colors).render(glyph_area, buf);
+        return;
+    }
+
+    // Draw the full component — blank row and glyph — in a scratch buffer,
+    // then copy the rows still on screen.
+    let full = Rect::new(
+        0,
+        0,
+        area.width,
+        BIG_HEADING_HEIGHT.saturating_add(BIG_HEADING_PADDING),
+    );
+    let mut scratch = Buffer::empty(full);
+    let block = Block::default().style(Style::default().bg(colors.heading_bg_color));
+    block.render(full, &mut scratch);
+    let glyph_area = Rect {
+        y: BIG_HEADING_PADDING,
+        height: BIG_HEADING_HEIGHT,
+        ..full
+    };
+    big_heading_widget(title, area.width, colors).render(glyph_area, &mut scratch);
+    for y in 0..area.height {
+        for x in 0..area.width {
+            buf[(area.x + x, area.y + y)] = scratch[(x, skip + y)].clone();
+        }
+    }
 }
 
 fn render_paragraph(
@@ -1254,6 +1344,68 @@ mod tests {
 
         let legacy = heading_line(content, 2, HeadingStyle::Hashes, &levels, &colors);
         assert_eq!(legacy.spans[0].content, "## ");
+    }
+
+    #[test]
+    fn big_headings_render_four_rows_of_block_text() {
+        // One blank breathing-space row, then the four glyph rows.
+        let area = Rect::new(0, 0, 16, 5);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 16, 7));
+        render_big_heading(area, &mut buf, "HI", Clipping::None, &color_config());
+
+        assert_eq!(buf[(0, 0)].symbol(), " ", "blank row above the glyph");
+        // The glyph's top and bottom rows carry ink; the row below is untouched.
+        assert_ne!(buf[(0, 1)].symbol(), " ");
+        assert_ne!(buf[(0, 4)].symbol(), " ");
+        assert_eq!(buf[(0, 5)].symbol(), " ");
+    }
+
+    #[test]
+    fn a_long_title_renders_with_the_compact_pixels() {
+        // Ten characters need 80 columns at half height, so they do not fit
+        // the 40-column area; at the compact four columns per character they
+        // fit exactly.
+        let area = Rect::new(0, 0, 40, 5);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 7));
+        render_big_heading(
+            area,
+            &mut buf,
+            "ABCDEFGHIJ",
+            Clipping::None,
+            &color_config(),
+        );
+
+        // The blank row stays empty; the glyph rows carry ink; the row below
+        // is untouched.
+        assert!((0..area.width).all(|x| buf[(x, 0)].symbol() == " "));
+        assert!((0..area.width).any(|x| buf[(x, 1)].symbol() != " "));
+        assert!((0..area.width).any(|x| buf[(x, 4)].symbol() != " "));
+        assert_eq!(buf[(0, 5)].symbol(), " ");
+    }
+
+    #[test]
+    fn a_big_heading_clipped_above_keeps_its_bottom_rows() {
+        let mut whole = Buffer::empty(Rect::new(0, 0, 16, 5));
+        render_big_heading(
+            Rect::new(0, 0, 16, 5),
+            &mut whole,
+            "HI",
+            Clipping::None,
+            &color_config(),
+        );
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 16, 5));
+        render_big_heading(
+            Rect::new(0, 2, 16, 3),
+            &mut buf,
+            "HI",
+            Clipping::Upper,
+            &color_config(),
+        );
+
+        assert_eq!(buf[(0, 2)], whole[(0, 2)]);
+        assert_eq!(buf[(0, 3)], whole[(0, 3)]);
+        assert_eq!(buf[(0, 4)], whole[(0, 4)]);
     }
 
     #[test]
