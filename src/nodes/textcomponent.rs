@@ -428,9 +428,45 @@ impl TextComponent {
     #[must_use]
     pub fn inline_code_span_rows(&self) -> Vec<usize> {
         self.inline_code_spans()
-            .into_iter()
-            .map(|(row, _, _)| row)
+            .iter()
+            .map(|(row, start, _)| self.rendered_row_of_word(*row, *start) as usize)
             .collect()
+    }
+
+    /// The rendered screen row of the word at `word_index` in content entry
+    /// `entry`. Most nodes store one row per entry; a table lays cells out
+    /// across rows — top border, each row's wrapped cell lines, the separator
+    /// after the header — so entries map through the table's geometry.
+    fn rendered_row_of_word(&self, entry: usize, word_index: usize) -> u16 {
+        let TextNode::Table(widths, heights) = self.kind_ref() else {
+            return entry as u16;
+        };
+        let column_count = widths.len();
+        if column_count == 0 {
+            return entry as u16;
+        }
+        // The top border, then every earlier row's wrapped lines plus the
+        // separator that follows the header row.
+        let mut line = 1;
+        for (r, height) in heights.iter().enumerate().take(entry / column_count) {
+            line += height;
+            if r == 0 {
+                line += 1;
+            }
+        }
+        // Within the cell, the word sits on the wrap line that holds it.
+        let width = widths[entry % column_count] as usize;
+        let mut seen = 0;
+        for (cell_line_i, cell_line) in word_wrapping(self.content[entry].iter(), width, true)
+            .into_iter()
+            .enumerate()
+        {
+            if word_index < seen + cell_line.len() {
+                return line + cell_line_i as u16;
+            }
+            seen += cell_line.len();
+        }
+        line
     }
 
     #[must_use]
@@ -464,7 +500,7 @@ impl TextComponent {
             row_index += 1;
             word_index = 0;
         }
-        Ok(row as u16)
+        Ok(self.rendered_row_of_word(row, start))
     }
 
     /// The text of the first selected inline `code` span, if any. Word wrapping
@@ -1480,6 +1516,46 @@ mod tests {
         );
         assert_eq!(TableAlignment::from_separator("---|"), TableAlignment::Left);
         assert_eq!(TableAlignment::from_separator("|-|"), TableAlignment::Left);
+    }
+
+    #[test]
+    fn inline_code_in_a_table_maps_to_the_rendered_row_not_the_cell_index() {
+        let markdown = crate::parser::parse_markdown(
+            None,
+            "| a | b | c |\n|---|---|---|\n| 1 | 2 | `code` |\n",
+            80,
+        );
+        let table = markdown
+            .components()
+            .into_iter()
+            .find(|c| matches!(c.kind_ref(), TextNode::Table(_, _)))
+            .expect("a table");
+        // Top border, header row, separator, then the body row holding the
+        // span. The span lives in cell 5, which is no longer the row to scroll
+        // to.
+        assert_eq!(table.inline_code_span_rows(), vec![3]);
+    }
+
+    #[test]
+    fn an_inline_code_span_on_a_wrapped_table_line_maps_to_that_line() {
+        let component = TextComponent::new_formatted_with_meta(
+            TextNode::Table(vec![10], vec![2, 1]),
+            vec![
+                vec![
+                    Word::new("alpha".to_string(), WordType::Normal),
+                    Word::new(" ".to_string(), WordType::Normal),
+                    Word::new("beta".to_string(), WordType::Normal),
+                    Word::new(" ".to_string(), WordType::Normal),
+                    Word::new("gamma".to_string(), WordType::Code),
+                ],
+                vec![Word::new("delta".to_string(), WordType::Normal)],
+            ],
+            Vec::new(),
+        );
+        // "alpha beta" fills the first 10-column line, so "gamma" wraps to the
+        // second: the span renders on row 2 (the top border, then the wrapped
+        // line), not on the cell's first line.
+        assert_eq!(component.inline_code_span_rows(), vec![2]);
     }
 
     #[test]
