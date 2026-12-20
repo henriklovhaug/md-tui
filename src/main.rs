@@ -285,6 +285,20 @@ fn run_app(
                     width: search_width,
                     height: search_height,
                 };
+                // Clear the search rows plus one row above and below, so
+                // document text does not bleed through around the prompt.
+                let cleared = Rect {
+                    x: 0,
+                    y: search_area.y.saturating_sub(1),
+                    width: f.area().width,
+                    height: cmp::min(
+                        search_area.height + 2,
+                        f.area()
+                            .height
+                            .saturating_sub(search_area.y.saturating_sub(1)),
+                    ),
+                };
+                f.render_widget(Clear, cleared);
                 f.render_widget(app.search_box.clone(), search_area);
             } else if app.boxes == Boxes::Error {
                 let (error_height, error_width) = app.message_box.dimensions();
