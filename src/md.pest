@@ -14,9 +14,17 @@ latex_char             = _{ (!(NEWLINE | WHITESPACE_S | "$") ~ ANY)+ }
 link_presentation_char = _{ (!(NEWLINE | WHITESPACE_S | "[" | "]" | "*") ~ ANY)+ }
 wiki_presentation_char = _{ (!(NEWLINE | WHITESPACE_S | "[" | "]") ~ ANY)+ }
 link_data_char         = _{ (!(NEWLINE | WHITESPACE_S | "(" | ")") ~ ANY)+ }
-p_char                 = _{ (!(NEWLINE | comment | critic_markup | footnote_ref_container | code | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | latex | WHITESPACE_S | link) ~ ANY)+ }
+// The first characters an inline rule can start with. A character outside
+// this set matches no inline rule, so it skips the per-rule lookahead; the
+// slow path still decides the characters inside it.
+syntax_start           = _{ "*" | "_" | "`" | "$" | "[" | "~" | "{" | "<" }
+// Table cells exclude the `|` cell delimiter on top of the inline starts.
+t_syntax_start         = _{ syntax_start | "|" }
+p_char                 = _{ ((!NEWLINE ~ !WHITESPACE_S ~ !syntax_start ~ ANY)
+                             | (!(NEWLINE | comment | critic_markup | footnote_ref_container | code | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | latex | WHITESPACE_S | link) ~ ANY))+ }
 s_char                 = _{ (!(NEWLINE | comment | WHITESPACE_S | "~~") ~ ANY)+ }
-t_char                 = _{ (!(NEWLINE | comment | critic_markup | code | bold_italic | italic_var_1 | bold | strikethrough | latex | WHITESPACE_S | "|") ~ ANY)+ }
+t_char                 = _{ ((!NEWLINE ~ !WHITESPACE_S ~ !t_syntax_start ~ ANY)
+                             | (!(NEWLINE | comment | critic_markup | code | bold_italic | italic_var_1 | bold | strikethrough | latex | WHITESPACE_S | "|") ~ ANY))+ }
 wiki_link_char         = _{ (!(NEWLINE | WHITESPACE_S | "|" | "[[" | "]]") ~ ANY)+ }
 inline_link_char       = _{ (!(NEWLINE | WHITESPACE_S | "<" | ">") ~ ANY)+ }
 
