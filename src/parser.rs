@@ -965,6 +965,8 @@ impl From<Rule> for MdParseEnum {
             Rule::footnote_ref => Self::FootnoteRef,
             Rule::footnote => Self::Footnote,
             Rule::heading_prefix
+            | Rule::syntax_start
+            | Rule::t_syntax_start
             | Rule::alt_char
             | Rule::b_char
             | Rule::c_char
