@@ -1683,6 +1683,7 @@ dependencies = [
  "pest_derive",
  "ratatui",
  "ratatui-image",
+ "regex",
  "serde",
  "serde_json",
  "strsim",

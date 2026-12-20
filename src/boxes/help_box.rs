@@ -154,7 +154,7 @@ fn render_markdown_help(expandend: bool, area: Rect, buf: &mut Buffer) {
         ]),
         Row::new(vec![
             format!("/ or {}", KEY_CONFIG.search),
-            "Search".to_string(),
+            "Search (Tab: regex)".to_string(),
         ]),
         Row::new(vec![
             format!("{}", KEY_CONFIG.back),

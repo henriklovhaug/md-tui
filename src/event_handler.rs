@@ -308,7 +308,12 @@ fn keyboard_mode_view(
                 app.annotation_selected = false;
                 app.code_selected = false;
 
-                markdown.find_and_mark(query);
+                if let Err(error) = markdown.find_and_mark(query, app.search_box.is_regex()) {
+                    app.message_box
+                        .set_message(format!("Invalid regex\n {error}"));
+                    app.boxes = Boxes::Error;
+                    return KeyBoardAction::Continue;
+                }
 
                 let heights = markdown.search_results_heights();
 
@@ -337,6 +342,9 @@ fn keyboard_mode_view(
             }
             KeyCode::Backspace => {
                 app.search_box.delete();
+            }
+            KeyCode::Tab => {
+                app.search_box.toggle_regex();
             }
             _ => {}
         },
@@ -1591,7 +1599,7 @@ mod tests {
         assert!(!nothing_to_escape(&app, &markdown, &tree));
         app.annotation_selected = false;
 
-        markdown.find_and_mark("searchable");
+        markdown.find_and_mark("searchable", false).unwrap();
         assert!(!nothing_to_escape(&app, &markdown, &tree));
         markdown.deselect();
         assert!(nothing_to_escape(&app, &markdown, &tree));
