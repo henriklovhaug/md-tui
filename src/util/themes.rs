@@ -70,6 +70,7 @@ impl ThemePalette {
                 bold_color: r,
                 strikethrough_color: r,
                 bold_italic_color: r,
+                latex_color: r,
                 code_fg_color: r,
                 code_bg_color: r,
                 link_color: r,

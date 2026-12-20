@@ -17,6 +17,9 @@ pub struct ColorConfig {
     pub bold_color: Color,
     pub strikethrough_color: Color,
     pub bold_italic_color: Color,
+    // Absent from palettes saved before it existed
+    #[serde(default)]
+    pub latex_color: Color,
     pub code_fg_color: Color,
     pub code_bg_color: Color,
     pub link_color: Color,
@@ -177,6 +180,8 @@ pub fn read_color_config_from_file() -> ColorConfig {
                 .unwrap_or_default(),
         )
         .unwrap_or(Color::Reset),
+        latex_color: Color::from_str(&settings.get::<String>("latex_color").unwrap_or_default())
+            .unwrap_or(Color::Magenta),
         quote_important: Color::from_str(
             &settings
                 .get::<String>("quote_important")
