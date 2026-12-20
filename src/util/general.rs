@@ -14,6 +14,7 @@ pub struct GeneralConfig {
     pub file_tree_directory_header: bool,
     pub document_header_full_path: bool,
     pub heading_style: HeadingStyle,
+    pub big_headings: bool,
     pub file_tree_details: bool,
     pub scrollbar: bool,
     pub image_max_height: u16,
@@ -92,6 +93,7 @@ fn general_config(settings: &Config) -> GeneralConfig {
         heading_style: settings
             .get::<HeadingStyle>("heading_style")
             .unwrap_or(HeadingStyle::Hashes),
+        big_headings: settings.get::<bool>("big_headings").unwrap_or(false),
         file_tree_details: settings.get::<bool>("file_tree_details").unwrap_or(false),
         scrollbar: settings.get::<bool>("scrollbar").unwrap_or(true),
         image_max_height: settings.get::<u16>("image_max_height").unwrap_or(20).max(1),
@@ -143,6 +145,16 @@ mod tests {
     #[test]
     fn escape_quits_env_var_turns_it_on() {
         assert!(config_from_env("MDT_ESCAPE_QUITS", "true").escape_quits);
+    }
+
+    #[test]
+    fn big_headings_is_off_by_default() {
+        assert!(!general_config(&Config::default()).big_headings);
+    }
+
+    #[test]
+    fn big_headings_env_var_turns_it_on() {
+        assert!(config_from_env("MDT_BIG_HEADINGS", "true").big_headings);
     }
 
     #[test]
