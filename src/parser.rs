@@ -185,12 +185,55 @@ fn convert_latex(raw: &str) -> String {
         .trim_start_matches('$')
         .trim_end_matches('$')
         .trim();
+    if exceeds_math_nesting(inner) {
+        return raw.to_string();
+    }
     let converted = latex_to_unicode::latex_to_unicode(inner);
     if leading_space && !converted.is_empty() {
         format!(" {converted}")
     } else {
         converted
     }
+}
+
+/// The conversion parser recurses per nested group or environment, so a
+/// malicious formula can overflow the stack. Genuine formulas nest shallowly;
+/// beyond this depth the formula is left as literal text instead.
+const MAX_MATH_NESTING: usize = 64;
+
+fn exceeds_math_nesting(formula: &str) -> bool {
+    let mut depth = 0usize;
+    let mut chars = formula.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' => {
+                depth += 1;
+                if depth > MAX_MATH_NESTING {
+                    return true;
+                }
+            }
+            '}' => depth = depth.saturating_sub(1),
+            '\\' => {
+                let word: String = chars
+                    .clone()
+                    .take_while(|c| c.is_alphabetic())
+                    .take(5)
+                    .collect();
+                match word.as_str() {
+                    "begin" => {
+                        depth += 1;
+                        if depth > MAX_MATH_NESTING {
+                            return true;
+                        }
+                    }
+                    "end" => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn parse_node_children(pair: Pairs<'_, Rule>, lines: &LineIndex) -> Vec<ParseNode> {
@@ -1190,6 +1233,42 @@ mod tests {
             let markdown = parse_markdown(None, doc, 80);
             let _text: String = markdown.words().iter().map(|w| w.content()).collect();
         }
+    }
+
+    #[test]
+    fn latex_leaves_pathologically_nested_formulas_literal() {
+        // The conversion parser recurses per nested group or environment, so
+        // deep input would overflow the stack. It must degrade to literal text
+        // instead; a crash here would abort the whole test process.
+        let braces = "$".to_string() + &"{".repeat(10_000) + "$\n";
+        let markdown = parse_markdown(None, &braces, 80);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(text.contains('{'), "deep braces were converted: {text:?}");
+
+        let begins = "$".to_string() + &r"\begin{pmatrix}".repeat(2_000) + "$\n";
+        let markdown = parse_markdown(None, &begins, 80);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(
+            text.contains("begin"),
+            "deep environments were converted: {text:?}"
+        );
+    }
+
+    #[test]
+    fn latex_still_converts_realistically_nested_formulas() {
+        // Ten levels of nesting is far beyond genuine formulas but must convert.
+        let mut deep = String::from("x");
+        for _ in 0..10 {
+            deep = format!("\\frac{{{deep}}}{{2}}");
+        }
+        let doc = format!("${deep}$\n");
+        let markdown = parse_markdown(None, &doc, 80);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(
+            text.contains('/'),
+            "nested fractions not converted: {text:?}"
+        );
+        assert!(!text.contains("\\frac"), "raw command leaked: {text:?}");
     }
 
     #[test]
