@@ -1343,11 +1343,12 @@ fn copy_confirmation(text: &str) -> String {
 ///
 /// Reports the outcome (or the reason there is nothing to copy) through the
 /// message box, matching how the rest of the app surfaces feedback.
-fn copy_selected_to_clipboard(app: &mut App, markdown: &ComponentRoot, height: u16) {
+fn copy_selected_to_clipboard(app: &mut App, markdown: &mut ComponentRoot, height: u16) {
     match selected_text_to_copy(app, markdown, height)
         .and_then(|text| crate::util::copy_to_clipboard(&text).map(|()| text))
     {
         Ok(text) => {
+            exit_code_selection(app, markdown);
             app.message_box.set_message(copy_confirmation(&text));
             app.boxes = Boxes::Error;
         }
@@ -1355,6 +1356,15 @@ fn copy_selected_to_clipboard(app: &mut App, markdown: &ComponentRoot, height: u
             app.message_box.set_message(message);
             app.boxes = Boxes::Error;
         }
+    }
+}
+
+/// Leave code-selection mode, clearing the block's highlight. A no-op in any
+/// other mode.
+fn exit_code_selection(app: &mut App, markdown: &mut ComponentRoot) {
+    if app.code_selected {
+        app.code_selected = false;
+        markdown.deselect();
     }
 }
 
@@ -2638,6 +2648,34 @@ mod tests {
     fn test_watcher() -> notify::PollWatcher {
         let (tx, _rx) = std::sync::mpsc::channel();
         notify::PollWatcher::new(tx, notify::Config::default()).expect("poll watcher")
+    }
+
+    #[test]
+    fn copying_a_selected_code_block_leaves_selection_mode() {
+        let mut markdown = parsed(MIXED_DOCUMENT);
+        let mut app = App::default();
+        app.mode = Mode::View;
+        let mut watcher = test_watcher();
+
+        handle_keyboard_input(
+            KeyCode::Char(KEY_CONFIG.select_code),
+            &mut app,
+            &mut markdown,
+            &mut FileTree::default(),
+            20,
+            &mut watcher,
+        );
+        assert!(app.code_selected, "code mode should be active");
+
+        // The clipboard write itself is not exercised; the exit that follows a
+        // successful copy is.
+        exit_code_selection(&mut app, &mut markdown);
+
+        assert!(!app.code_selected, "copy should leave code-selection mode");
+        assert!(
+            !markdown.components().iter().any(|comp| comp.is_focused()),
+            "the highlighted block should be deselected"
+        );
     }
 
     #[test]
