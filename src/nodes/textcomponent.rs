@@ -10,7 +10,7 @@ use tree_sitter_highlight::HighlightEvent;
 use crate::{
     highlight::{HighlightInfo, highlight_code},
     nodes::word::MetaData,
-    util::{colors::highlight_colors, general::GENERAL_CONFIG},
+    util::colors::highlight_colors,
 };
 
 use super::word::{Word, WordType};
@@ -707,7 +707,7 @@ impl TextComponent {
                 transform_list(self, width);
             }
             TextNode::CodeBlock => {
-                transform_codeblock(self);
+                transform_codeblock(self, width);
             }
             TextNode::Paragraph | TextNode::Quote => {
                 transform_paragraph(self, width);
@@ -940,7 +940,7 @@ fn transform_paragraph(component: &mut TextComponent, width: u16) {
     component.content = lines;
 }
 
-fn transform_codeblock(component: &mut TextComponent) {
+fn transform_codeblock(component: &mut TextComponent, width: u16) {
     let language = if let Some(word) = component.meta_info().first() {
         word.content()
     } else {
@@ -1009,9 +1009,9 @@ fn transform_codeblock(component: &mut TextComponent) {
         }
         HighlightInfo::Unhighlighted => (),
         HighlightInfo::Mermaid => {
-            // `width` comes from the config and can be below the 5-column
-            // margin; saturate so a tiny width can't underflow.
-            let width = (GENERAL_CONFIG.width as usize).saturating_sub(5);
+            // The block's content starts one column in; the hint is advisory
+            // (some diagram kinds ignore it), so the renderer still clips.
+            let width = (width as usize).saturating_sub(1);
             let Ok(output) = render_with_width(&content, Some(width)) else {
                 return;
             };
@@ -1480,5 +1480,32 @@ mod tests {
         );
         assert_eq!(TableAlignment::from_separator("---|"), TableAlignment::Left);
         assert_eq!(TableAlignment::from_separator("|-|"), TableAlignment::Left);
+    }
+
+    #[test]
+    fn a_mermaid_block_renders_within_the_document_width() {
+        let mut component = TextComponent::new_formatted_with_meta(
+            TextNode::CodeBlock,
+            vec![vec![Word::new(
+                "pie title Pie\n \"A\" : 1\n \"B\" : 2".to_string(),
+                WordType::Normal,
+            )]],
+            vec![Word::new(
+                "mermaid".to_string(),
+                WordType::MetaInfo(MetaData::Other),
+            )],
+        );
+        component.transform(30);
+
+        let widest = component
+            .content()
+            .iter()
+            .map(|row| row.iter().map(|w| w.content().width()).sum::<usize>())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            widest <= 29,
+            "diagram lines must fit the 30-column document, got {widest}"
+        );
     }
 }

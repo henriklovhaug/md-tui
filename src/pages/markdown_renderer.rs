@@ -904,17 +904,10 @@ fn render_code_block(
     // Clip every row horizontally: start at the scroll offset and keep at most
     // `content_width` display columns. Without the width cap a long row is laid
     // out at its full length, which pushes text (and, via `max_width`, the
-    // background) past the viewport into the side scrollbar. Mermaid blocks are
-    // left at their natural width.
-    let is_mermaid = component
-        .meta_info()
-        .first()
-        .is_some_and(|w| w.content() == "mermaid");
-    let content_width = if is_mermaid {
-        usize::MAX
-    } else {
-        viewport.width.saturating_sub(1) as usize
-    };
+    // background) past the viewport into the side scrollbar. Mermaid diagrams
+    // count too: the mermaid crate can ignore its width hint, so a wide
+    // sequence diagram would otherwise spill out of the block.
+    let content_width = viewport.width.saturating_sub(1) as usize;
     // Clip vertically before slicing: a tall block should only pay for its visible rows.
     let visible = visible_rows(
         component.content(),
@@ -1006,19 +999,10 @@ fn render_code_block(
     block.render(area, buf);
 
     // Content is clipped to the viewport as well (one column of left padding).
-    // Mermaid keeps the full buffer width.
-    let area = if is_mermaid {
-        Rect {
-            x: area.x + 1,
-            width: buf.area().width,
-            ..area
-        }
-    } else {
-        Rect {
-            x: area.x + 1,
-            width: viewport.width.saturating_sub(1),
-            ..area
-        }
+    let area = Rect {
+        x: area.x + 1,
+        width: viewport.width.saturating_sub(1),
+        ..area
     };
 
     let paragraph = Paragraph::new(content);
@@ -1394,6 +1378,34 @@ mod tests {
         assert_eq!(buf[(2, 0)].symbol(), "f");
         assert_eq!(buf[(3, 0)].symbol(), "g");
         assert_eq!(buf[(4, 0)].symbol(), "h");
+    }
+
+    #[test]
+    fn a_mermaid_block_is_clipped_to_its_viewport() {
+        // The mermaid crate can ignore its width hint, so a diagram wider
+        // than the block must still not spill past the viewport into the
+        // buffer around it.
+        let area = Rect::new(0, 0, 10, 3);
+        let component = TextComponent::new_formatted_with_meta(
+            TextNode::CodeBlock,
+            vec![vec![Word::new("x".repeat(30), WordType::Normal)]],
+            vec![Word::new(
+                "mermaid".to_string(),
+                WordType::MetaInfo(MetaData::Other),
+            )],
+        );
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 3));
+        render_code_block(area, &mut buf, &component, Clipping::None, &color_config());
+
+        // Content starts after the one-column padding and stops at the
+        // viewport; nothing is drawn past it.
+        assert_eq!(buf[(9, 0)].symbol(), "x");
+        for y in 0..area.height {
+            for x in area.width..buf.area.width {
+                assert_eq!(buf[(x, y)].symbol(), " ", "row {y}, column {x}");
+            }
+        }
     }
 
     #[test]
