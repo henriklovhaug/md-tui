@@ -54,6 +54,7 @@ itertools = "0.16.0"
 latex-to-unicode = "0.1.0"
 notify = "9.0.1"
 open = "5.4.5"
+regex = "1.13.2"
 pest = "2.9.7"
 pest_derive = "2.9.7"
 serde = { version = "1.0.230", features = ["derive"] }

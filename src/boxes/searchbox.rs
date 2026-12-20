@@ -1,13 +1,18 @@
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
+    style::Style,
+    text::{Line, Span, Text},
     widgets::{Block, Borders, Paragraph, Widget, Wrap},
 };
+
+use crate::util::colors::color_config;
 
 #[derive(Debug, Clone)]
 pub struct SearchBox {
     pub text: String,
     pub cursor: usize,
+    regex_mode: bool,
     height: u16,
     width: u16,
     x: u16,
@@ -20,6 +25,7 @@ impl SearchBox {
         Self {
             text: String::new(),
             cursor: 0,
+            regex_mode: false,
             height: 2,
             width: 20,
             x: 0,
@@ -45,6 +51,16 @@ impl SearchBox {
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
+        self.regex_mode = false;
+    }
+
+    pub fn toggle_regex(&mut self) {
+        self.regex_mode = !self.regex_mode;
+    }
+
+    #[must_use]
+    pub fn is_regex(&self) -> bool {
+        self.regex_mode
     }
 
     #[must_use]
@@ -100,9 +116,43 @@ impl Default for SearchBox {
 
 impl Widget for SearchBox {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let paragraph = Paragraph::new(self.text)
+        let content = if self.regex_mode {
+            Text::from(Line::from(vec![
+                Span::styled("[re] ", Style::default().fg(color_config().link_color)),
+                Span::raw(self.text),
+            ]))
+        } else {
+            Text::from(self.text)
+        };
+        let paragraph = Paragraph::new(content)
             .block(Block::default().borders(Borders::BOTTOM))
             .wrap(Wrap { trim: true });
         paragraph.render(area, buf);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regex_toggle_shows_an_indicator_and_clear_resets_it() {
+        let mut search_box = SearchBox::new();
+        search_box.insert('x');
+        assert!(!search_box.is_regex());
+
+        search_box.toggle_regex();
+        assert!(search_box.is_regex());
+
+        let area = Rect::new(0, 0, 20, 2);
+        let mut buffer = Buffer::empty(area);
+        search_box.clone().render(area, &mut buffer);
+        let row: String = (0..area.width)
+            .map(|column| buffer[(column, 0)].symbol())
+            .collect();
+        assert!(row.contains("[re] x"), "{row}");
+
+        search_box.clear();
+        assert!(!search_box.is_regex());
     }
 }

@@ -108,7 +108,7 @@ impl ComponentRoot {
             .collect()
     }
 
-    pub fn find_and_mark(&mut self, search: &str) {
+    pub fn find_and_mark(&mut self, search: &str, regex_mode: bool) -> Result<(), String> {
         let mut words = self
             .components
             .iter_mut()
@@ -118,7 +118,7 @@ impl ComponentRoot {
             })
             .flat_map(|c| c.words_mut())
             .collect::<Vec<_>>();
-        find_and_mark(search, &mut words);
+        find_and_mark(search, &mut words, regex_mode)
     }
 
     #[must_use]

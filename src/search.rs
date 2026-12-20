@@ -2,6 +2,7 @@ use std::{path::Path, sync::mpsc::Sender};
 
 use ignore::WalkBuilder;
 use itertools::Itertools;
+use regex::Regex;
 use strsim::damerau_levenshtein;
 
 use crate::{
@@ -209,12 +210,22 @@ pub fn find_with_ref<'a>(query: &str, text: Vec<&'a Word>) -> Vec<&'a Word> {
         .collect()
 }
 
-pub fn find_and_mark<'a>(query: &str, text: &'a mut Vec<&'a mut Word>) {
-    let matches = matching_words(query, text.iter().map(|word| word.content()));
+pub fn find_and_mark<'a>(
+    query: &str,
+    text: &'a mut Vec<&'a mut Word>,
+    regex_mode: bool,
+) -> Result<(), String> {
+    let matches = if regex_mode {
+        matching_words_regex(query, text.iter().map(|word| word.content()))
+            .map_err(|err| err.to_string())?
+    } else {
+        matching_words(query, text.iter().map(|word| word.content()))
+    };
     text.iter_mut()
         .zip(matches)
         .filter(|(_, is_match)| *is_match)
         .for_each(|(word, _)| word.set_kind(WordType::Selected));
+    Ok(())
 }
 
 fn matching_words<'a>(query: &str, text: impl IntoIterator<Item = &'a str>) -> Vec<bool> {
@@ -259,6 +270,52 @@ fn matching_words<'a>(query: &str, text: impl IntoIterator<Item = &'a str>) -> V
         }
     }
     matches
+}
+
+/// Like [`matching_words`], but the query is a regex over the concatenated
+/// word stream, so matches may span word boundaries.
+fn matching_words_regex<'a>(
+    query: &str,
+    text: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<bool>, regex::Error> {
+    let words: Vec<&str> = text.into_iter().collect();
+    let mut matches = vec![false; words.len()];
+    if query.is_empty() {
+        return Ok(matches);
+    }
+
+    let case_sensitive = query.chars().any(char::is_uppercase);
+    let pattern = if case_sensitive {
+        query.to_owned()
+    } else {
+        format!("(?i){query}")
+    };
+    let regex = Regex::new(&pattern)?;
+
+    let mut stream = String::new();
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(words.len());
+    for word in &words {
+        let start = stream.len();
+        if case_sensitive {
+            stream.push_str(word);
+        } else {
+            stream.push_str(&word.to_lowercase());
+        }
+        spans.push((start, stream.len()));
+    }
+
+    for found in regex.find_iter(&stream) {
+        // Zero-width matches have no content to attribute to words.
+        if found.start() == found.end() {
+            continue;
+        }
+        for (index, (start, end)) in spans.iter().enumerate() {
+            if found.start() < *end && *start < found.end() {
+                matches[index] = true;
+            }
+        }
+    }
+    Ok(matches)
 }
 
 fn char_windows(src: &str, win_size: usize) -> impl Iterator<Item = &'_ str> {
@@ -405,6 +462,60 @@ mod tests {
         assert_eq!(result, vec![(2, 0), (3, 7)]);
     }
 
+    fn selected_words(root: &ComponentRoot) -> Vec<String> {
+        root.words()
+            .iter()
+            .filter(|word| word.kind() == WordType::Selected)
+            .map(|word| word.content().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn regex_search_marks_matching_words() {
+        let mut markdown = parse_markdown(None, "foo123 bar baz\n", 80);
+        markdown.find_and_mark("fo\\w+\\d", true).unwrap();
+        assert_eq!(selected_words(&markdown), ["foo123"]);
+    }
+
+    #[test]
+    fn regex_search_spans_word_boundaries() {
+        let mut markdown = parse_markdown(None, "hello world\n", 80);
+        markdown.find_and_mark("o\\sw", true).unwrap();
+        assert_eq!(selected_words(&markdown), ["hello", " ", "world"]);
+    }
+
+    #[test]
+    fn regex_search_respects_smart_case() {
+        // Uppercase in the pattern means case-sensitive.
+        let mut markdown = parse_markdown(None, "Hello hello\n", 80);
+        markdown.find_and_mark("[H]ello", true).unwrap();
+        assert_eq!(selected_words(&markdown), ["Hello"]);
+
+        let mut markdown = parse_markdown(None, "Hello hello\n", 80);
+        markdown.find_and_mark("hello", true).unwrap();
+        assert_eq!(selected_words(&markdown), ["Hello", "hello"]);
+    }
+
+    #[test]
+    fn zero_width_regex_marks_nothing() {
+        let mut markdown = parse_markdown(None, "abc\n", 80);
+        markdown.find_and_mark("x*", true).unwrap();
+        assert!(selected_words(&markdown).is_empty());
+    }
+
+    #[test]
+    fn invalid_regex_reports_an_error() {
+        let mut markdown = parse_markdown(None, "text\n", 80);
+        assert!(markdown.find_and_mark("[unclosed", true).is_err());
+    }
+
+    #[test]
+    fn literal_search_keeps_metacharacters_literal() {
+        let mut markdown = parse_markdown(None, "abc axc\n", 80);
+        markdown.find_and_mark("a.c", false).unwrap();
+        assert!(selected_words(&markdown).is_empty());
+    }
+
     #[test]
     fn test_word_by_ref() {
         let text = vec![
@@ -542,7 +653,7 @@ your markdown notes, or opening external links from someones README.
 
         let mut markdown = parse_markdown(None, text, 80);
 
-        markdown.find_and_mark("x");
+        markdown.find_and_mark("x", false).unwrap();
         assert!(!markdown.search_results_heights().is_empty());
         let _ = markdown.content();
     }
@@ -552,7 +663,7 @@ your markdown notes, or opening external links from someones README.
         let text = "| a | b |\n|---|---|\n| 1 | 2 | 3 |\n";
         let mut markdown = parse_markdown(None, text, 80);
 
-        markdown.find_and_mark("3");
+        markdown.find_and_mark("3", false).unwrap();
         assert_eq!(markdown.search_results_heights(), Vec::<usize>::new());
         let _ = markdown.content();
     }
