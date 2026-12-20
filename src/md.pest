@@ -17,16 +17,18 @@ link_data_char         = _{ (!(NEWLINE | WHITESPACE_S | "(" | ")") ~ ANY)+ }
 // The first characters an inline rule can start with. A character outside
 // this set matches no inline rule, so it skips the per-rule lookahead; the
 // slow path still decides the characters inside it.
-syntax_start           = _{ "*" | "_" | "`" | "$" | "[" | "~" | "{" | "<" }
+syntax_start = _{ "*" | "_" | "`" | "$" | "[" | "~" | "{" | "<" }
 // Table cells exclude the `|` cell delimiter on top of the inline starts.
-t_syntax_start         = _{ syntax_start | "|" }
-p_char                 = _{ ((!NEWLINE ~ !WHITESPACE_S ~ !syntax_start ~ ANY)
-                             | (!(NEWLINE | comment | critic_markup | footnote_ref_container | code | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | latex | WHITESPACE_S | link) ~ ANY))+ }
-s_char                 = _{ (!(NEWLINE | comment | WHITESPACE_S | "~~") ~ ANY)+ }
-t_char                 = _{ ((!NEWLINE ~ !WHITESPACE_S ~ !t_syntax_start ~ ANY)
-                             | (!(NEWLINE | comment | critic_markup | code | bold_italic | italic_var_1 | bold | strikethrough | latex | WHITESPACE_S | "|") ~ ANY))+ }
-wiki_link_char         = _{ (!(NEWLINE | WHITESPACE_S | "|" | "[[" | "]]") ~ ANY)+ }
-inline_link_char       = _{ (!(NEWLINE | WHITESPACE_S | "<" | ">") ~ ANY)+ }
+t_syntax_start   = _{ syntax_start | "|" }
+p_char           = _{
+    ((!NEWLINE ~ !WHITESPACE_S ~ !syntax_start ~ ANY) | (!(NEWLINE | comment | critic_markup | footnote_ref_container | code | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | latex | WHITESPACE_S | link) ~ ANY))+
+}
+s_char           = _{ (!(NEWLINE | comment | WHITESPACE_S | "~~") ~ ANY)+ }
+t_char           = _{
+    ((!NEWLINE ~ !WHITESPACE_S ~ !t_syntax_start ~ ANY) | (!(NEWLINE | comment | critic_markup | code | bold_italic | italic_var_1 | bold | strikethrough | latex | WHITESPACE_S | "|") ~ ANY))+
+}
+wiki_link_char   = _{ (!(NEWLINE | WHITESPACE_S | "|" | "[[" | "]]") ~ ANY)+ }
+inline_link_char = _{ (!(NEWLINE | WHITESPACE_S | "<" | ">") ~ ANY)+ }
 
 // Words
 // A word may not consume a hard break; the break belongs to the sentence.
@@ -90,8 +92,9 @@ indented_code_newline =  { NEWLINE }
 latex                 =  {
     NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "$"+ ~ !" " ~ (NEWLINE ~ quote_prefix?)? ~ latex_word ~ (latex_word | (NEWLINE ~ quote_prefix?))* ~ "$"+ ~ !ASCII_ALPHANUMERIC
 }
-link                  =  { NEWLINE? ~ WHITESPACE_S* ~ (link_line | wiki_link | inline_link_wrapper) }
+link                  =  { NEWLINE? ~ WHITESPACE_S* ~ (link_line | wiki_link | inline_link_wrapper | ref_link_line) }
 link_line             = _{ "[" ~ (link_emphasis | link_word | NEWLINE | link_star)+ ~ "]" ~ "(" ~ link_data+ ~ ")" }
+ref_link_line         = _{ "[" ~ (link_emphasis | link_word | NEWLINE | link_star)+ ~ "]" ~ ("[" ~ (!("]" | NEWLINE) ~ ANY)* ~ "]")? }
 link_emphasis         = _{ bold_italic | bold | italic_var_1 | italic_var_2 }
 link_star             =  { "*" }
 inline_link_wrapper   = _{ !comment ~ "<" ~ !"/" ~ inline_link ~ ">" }
@@ -141,12 +144,13 @@ u_list = { indent ~ ("-" | "*") ~ WHITESPACE_S ~ ((task_marker ~ sentence*) | se
 o_list = { indent ~ o_list_counter ~ sentence+ }
 
 // Headings
-h1 = { "# " ~ (critic_markup | h_word | (!NEWLINE ~ code) | WHITESPACE_S)+ }
-h2 = { "## " ~ (critic_markup | h_word | (!NEWLINE ~ code) | WHITESPACE_S)+ }
-h3 = { "### " ~ (critic_markup | h_word | (!NEWLINE ~ code) | WHITESPACE_S)+ }
-h4 = { "#### " ~ (critic_markup | h_word | (!NEWLINE ~ code) | WHITESPACE_S)+ }
-h5 = { "##### " ~ (critic_markup | h_word | (!NEWLINE ~ code) | WHITESPACE_S)+ }
-h6 = { "###### " ~ (critic_markup | h_word | (!NEWLINE ~ code) | WHITESPACE_S)+ }
+h_link = _{ !NEWLINE ~ link }
+h1     =  { "# " ~ (critic_markup | h_word | h_link | (!NEWLINE ~ code) | WHITESPACE_S)+ }
+h2     =  { "## " ~ (critic_markup | h_word | h_link | (!NEWLINE ~ code) | WHITESPACE_S)+ }
+h3     =  { "### " ~ (critic_markup | h_word | h_link | (!NEWLINE ~ code) | WHITESPACE_S)+ }
+h4     =  { "#### " ~ (critic_markup | h_word | h_link | (!NEWLINE ~ code) | WHITESPACE_S)+ }
+h5     =  { "##### " ~ (critic_markup | h_word | h_link | (!NEWLINE ~ code) | WHITESPACE_S)+ }
+h6     =  { "###### " ~ (critic_markup | h_word | h_link | (!NEWLINE ~ code) | WHITESPACE_S)+ }
 
 // Quote markings
 important = { ^"[!important]" }
@@ -171,11 +175,17 @@ table               = {
     NEWLINE? ~ WHITESPACE_S* ~ table_cell+ ~ NEWLINE? ~ WHITESPACE_S* ~ table_separator+ ~ (NEWLINE ~ WHITESPACE_S* ~ table_body_cell ~ (WHITESPACE_S* ~ table_body_cell)*)?
 }
 
-quote          = { (NEWLINE? ~ WHITESPACE_S* ~ ">" ~ ((quote_marking | sentence | " ")+ | NEWLINE))+ }
-footnote       = { NEWLINE? ~ "[^" ~ footnote_ref ~ "]" ~ footnote_sentence+ }
-block_sep      = { NEWLINE }
-horizontal_sep = { NEWLINE? ~ "---" ~ "-"* }
-image          = { NEWLINE? ~ "![" ~ alt_text ~ "](" ~ link_data+ ~ ")" }
+quote           =  { (NEWLINE? ~ WHITESPACE_S* ~ ">" ~ ((quote_marking | sentence | " ")+ | NEWLINE))+ }
+footnote        =  { NEWLINE? ~ "[^" ~ footnote_ref ~ "]" ~ footnote_sentence+ }
+link_def        =  {
+    NEWLINE? ~ WHITESPACE_S* ~ "[" ~ link_def_label ~ "]:" ~ WHITESPACE_S* ~ link_def_target ~ (WHITESPACE_S+ ~ link_def_title)?
+}
+link_def_label  = @{ (!("]" | NEWLINE) ~ ANY)+ }
+link_def_target = @{ ("<" ~ (!(">" | NEWLINE) ~ ANY)* ~ ">") | ((!WHITESPACE_S ~ !NEWLINE ~ ANY)+) }
+link_def_title  = @{ ("\"" ~ (!("\"" | NEWLINE) ~ ANY)* ~ "\"") | ("'" ~ (!("'" | NEWLINE) ~ ANY)* ~ "'") | ("(" ~ (!(")" | NEWLINE) ~ ANY)* ~ ")") }
+block_sep       =  { NEWLINE }
+horizontal_sep  =  { NEWLINE? ~ "---" ~ "-"* }
+image           =  { NEWLINE? ~ "![" ~ alt_text ~ "](" ~ link_data+ ~ ")" }
 
 comment = _{ "<!--" ~ (NEWLINE | comment_char)+ ~ "-->" }
 
@@ -187,12 +197,12 @@ summary_close_tag = _{ ^"</summary>" }
 summary_text      =  { (!summary_close_tag ~ (NEWLINE | ANY))+ }
 summary           =  { summary_open_tag ~ summary_text ~ summary_close_tag }
 details_body      =  {
-    (!details_close_tag ~ (horizontal_sep | image | footnote | comment | table | quote | list_container | code_block | heading | details | paragraph | block_sep | WHITESPACE_S))*
+    (!details_close_tag ~ (horizontal_sep | image | footnote | link_def | comment | table | quote | list_container | code_block | heading | details | paragraph | block_sep | WHITESPACE_S))*
 }
 details           =  {
     NEWLINE? ~ details_open_tag ~ (NEWLINE | WHITESPACE_S)* ~ summary? ~ (NEWLINE | WHITESPACE_S)* ~ details_body ~ details_close_tag
 }
 
 txt = {
-    (horizontal_sep | image | footnote | comment | table | quote | list_container | code_block | heading | details | paragraph | block_sep | WHITESPACE_S)+
+    (horizontal_sep | image | footnote | link_def | comment | table | quote | list_container | code_block | heading | details | paragraph | block_sep | WHITESPACE_S)+
 }
