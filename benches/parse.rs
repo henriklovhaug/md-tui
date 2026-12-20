@@ -1,7 +1,7 @@
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use md_tui::parser::{MdParser, Rule, parse_markdown};
+use md_tui::parser::{MdParser, ReflowCache, Rule, parse_markdown, reflow_document};
 use pest::Parser;
 
 fn local_file(relative: &str) -> Option<String> {
@@ -120,5 +120,36 @@ fn scaling(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, raw_pest, pipeline, scaling);
+// A window drag re-wraps the whole document on every width change. The
+// reflow cache keeps the width-independent tree, so only the first change
+// pays the grammar; later changes clone the tree and rebuild.
+fn reflow(c: &mut Criterion) {
+    let mut group = c.benchmark_group("reflow");
+    for (name, content) in documents() {
+        group.bench_with_input(
+            BenchmarkId::new("cache_miss", name),
+            &content,
+            |b, content| {
+                b.iter(|| {
+                    let mut cache = ReflowCache::default();
+                    black_box(reflow_document(None, black_box(content), 120, &mut cache).height())
+                });
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("cache_hit", name),
+            &content,
+            |b, content| {
+                let mut cache = ReflowCache::default();
+                let _ = reflow_document(None, black_box(content), 80, &mut cache);
+                b.iter(|| {
+                    black_box(reflow_document(None, black_box(content), 120, &mut cache).height())
+                });
+            },
+        );
+    }
+    group.finish();
+}
+
+criterion_group!(benches, raw_pest, pipeline, reflow, scaling);
 criterion_main!(benches);

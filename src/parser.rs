@@ -46,14 +46,18 @@ fn tag_owning_details(components: &mut [Component], id: u32) {
 pub struct MdParser;
 
 pub fn parse_markdown(name: Option<&str>, content: &str, width: u16) -> ComponentRoot {
-    let root: Pairs<'_, Rule> = if let Ok(file) = MdParser::parse(Rule::txt, content) {
-        file
-    } else {
-        return ComponentRoot::new(name.map(str::to_string), Vec::new());
-    };
+    match parse_tree(content) {
+        Some(root) => root_to_components(name, root, content, width),
+        None => ComponentRoot::new(name.map(str::to_string), Vec::new()),
+    }
+}
 
+/// The width-independent half of parsing: grammar evaluation plus the
+/// `ParseNode` tree. Re-wrapping at a new width can reuse this tree instead
+/// of re-running the grammar.
+fn parse_tree(content: &str) -> Option<ParseRoot> {
+    let root: Pairs<'_, Rule> = MdParser::parse(Rule::txt, content).ok()?;
     let root_pair = root.into_iter().next().unwrap();
-
     let lines = LineIndex::new(content);
     let children = parse_text(root_pair, &lines)
         .children_owned()
@@ -62,15 +66,50 @@ pub fn parse_markdown(name: Option<&str>, content: &str, width: u16) -> Componen
             x.kind() == MdParseEnum::BlockSeparator && y.kind == MdParseEnum::BlockSeparator
         })
         .collect();
+    Some(ParseRoot::new(None, children))
+}
 
-    let parse_root = ParseRoot::new(name.map(str::to_string), children);
-
+/// The width-dependent half: layout and post-processing.
+fn root_to_components(
+    name: Option<&str>,
+    root: ParseRoot,
+    content: &str,
+    width: u16,
+) -> ComponentRoot {
+    let parse_root = ParseRoot::new(name.map(str::to_string), root.children_owned());
     let mut root = node_to_component(parse_root, width).add_missing_components();
-
     root.transform(width);
     root.recompute_visibility();
     root.map_rows_to_source(content);
     root
+}
+
+/// One-entry cache of the width-independent tree for the re-wrap path.
+#[derive(Default)]
+pub struct ReflowCache(Option<(String, ParseRoot)>);
+
+/// Parse `content` at `width`, reusing the cached tree when the content has
+/// not changed since the last call. Window resizes hit this path repeatedly
+/// with unchanged content, where the grammar is the dominant cost.
+pub fn reflow_document(
+    name: Option<&str>,
+    content: &str,
+    width: u16,
+    cache: &mut ReflowCache,
+) -> ComponentRoot {
+    if let Some((cached, tree)) = cache.0.as_ref()
+        && cached == content
+    {
+        return root_to_components(name, tree.clone(), content, width);
+    }
+    let root = match parse_tree(content) {
+        Some(root) => {
+            cache.0 = Some((content.to_string(), root.clone()));
+            root
+        }
+        None => return ComponentRoot::new(name.map(str::to_string), Vec::new()),
+    };
+    root_to_components(name, root, content, width)
 }
 
 /// Byte offsets where each line starts. pest's `line_col()` rescans the whole
@@ -2432,5 +2471,121 @@ Last.
             heading_text("##    Many   spaces   here\n"),
             "## Many spaces here"
         );
+    }
+
+    fn root_signature(root: &ComponentRoot) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        for component in root.components() {
+            match component.kind() {
+                // The details ID comes from a process-wide counter, so it
+                // differs between any two parses of the same document.
+                TextNode::DetailsSummary {
+                    folded, body_len, ..
+                } => {
+                    format!("{folded}:{body_len}").hash(&mut hasher);
+                }
+                kind => format!("{kind:?}").hash(&mut hasher),
+            }
+            component.height().hash(&mut hasher);
+            for line in component.content_as_lines() {
+                line.hash(&mut hasher);
+            }
+            for word in component.meta_info() {
+                format!("{:?}", word.kind()).hash(&mut hasher);
+                word.content().hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
+    #[test]
+    fn reflow_cache_matches_a_fresh_parse() {
+        // The cached tree must produce the same components as parsing from
+        // scratch at every width — cold, warm, or mid-drag — and must not
+        // serve a stale tree after the content changes.
+        let long = "The quick brown fox jumps over the lazy dog while some \
+**bold** and *italic* and `code` text appears here to be wrapped. ";
+        let documents: Vec<(&str, String)> = vec![
+            ("empty", String::new()),
+            (
+                "inline",
+                format!(
+                    "Mix: {long}\n\nCritic {{==marked==}} and {{>>added<<}} and $E = mc^2$ \
+with footnote[^a].\n\n[^a]: The note text.\n"
+                ),
+            ),
+            (
+                "headings",
+                (0..20)
+                    .map(|i| format!("## Heading number {i}\n\n{long}\n\n"))
+                    .collect(),
+            ),
+            (
+                "lists",
+                format!(
+                    "1. ordered item {long}\n- bullet item {long}\n  - nested item {long}\n\
+                     - [ ] open task\n  [x] done task\n"
+                ),
+            ),
+            (
+                "table",
+                format!(
+                    "| Column one | Column two | Column three |\n| :--- | :---: | ---: |\n{}",
+                    (0..30)
+                        .map(|i| format!("| Value {i} with words | Another {i} longer | {i} |\n"))
+                        .collect::<String>()
+                ),
+            ),
+            (
+                "code",
+                format!(
+                    "```rust\n{}\n```\n\n    indented code\n    more indented\n",
+                    (0..30)
+                        .map(|i| format!("fn function_{i}(x: i32) -> i32 {{ x + {i} }}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+            ),
+            (
+                "details",
+                format!(
+                    "<details>\n<summary>Summary {long}</summary>\n\n{long}\n\n</details>\n\n\
+                     After the details.\n"
+                ),
+            ),
+            (
+                "quotes",
+                format!(
+                    "> {long}\n>\n> A second paragraph inside the quote.\n\n> Quoted list:\n\
+                     > - one\n> - two\n"
+                ),
+            ),
+        ];
+        for (name, content) in &documents {
+            if !content.is_empty() {
+                assert!(
+                    !parse_markdown(None, content, 80).components().is_empty(),
+                    "{name} did not parse into any component"
+                );
+            }
+            let mut cache = ReflowCache::default();
+            for width in [80u16, 33, 120, 40, 200, 80] {
+                let root = reflow_document(None, content, width, &mut cache);
+                assert_eq!(
+                    root_signature(&root),
+                    root_signature(&parse_markdown(None, content, width)),
+                    "reflow differs from a fresh parse in {name} at width {width}"
+                );
+            }
+            let changed = format!("{content}\n\nTrailing paragraph after an edit.\n");
+            let root = reflow_document(None, &changed, 80, &mut cache);
+            assert_eq!(
+                root_signature(&root),
+                root_signature(&parse_markdown(None, &changed, 80)),
+                "stale cache served changed content in {name}"
+            );
+        }
     }
 }

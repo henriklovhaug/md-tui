@@ -172,6 +172,7 @@ fn run_app(
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| "(unknown directory)".to_string());
     let mut resize_anchor = None;
+    let mut reflow_cache = md_tui::parser::ReflowCache::default();
     let mut pressed_a_key = false;
 
     loop {
@@ -231,6 +232,7 @@ fn run_app(
                 &mut app.vertical_scroll,
                 height,
                 &mut resize_anchor,
+                &mut reflow_cache,
             );
             // The reflowed document has different components: clear selection
             // state so later keys can't act on a replaced one.
@@ -636,6 +638,7 @@ fn reflow_markdown(
     scroll: &mut u16,
     viewport_height: u16,
     anchor: &mut Option<ResizeAnchor>,
+    cache: &mut md_tui::parser::ReflowCache,
 ) {
     let document = markdown.file_name().map(str::to_owned);
     let shown = markdown.position_of_row(*scroll);
@@ -647,7 +650,7 @@ fn reflow_markdown(
         _ => shown,
     };
     let blocks = markdown.children().len();
-    *markdown = parse_markdown(document.as_deref(), text, width);
+    *markdown = md_tui::parser::reflow_document(document.as_deref(), text, width, cache);
     // The blocks only line up if the file did not change in between
     let row = top
         .filter(|_| markdown.children().len() == blocks)
@@ -1335,7 +1338,15 @@ mod tests {
         let mut markdown = parse_markdown(Some("example.md"), &text, 78);
         let mut scroll = 0;
 
-        reflow_markdown(&mut markdown, &text, 38, &mut scroll, 20, &mut None);
+        reflow_markdown(
+            &mut markdown,
+            &text,
+            38,
+            &mut scroll,
+            20,
+            &mut None,
+            &mut md_tui::parser::ReflowCache::default(),
+        );
 
         assert_eq!(scroll, 0);
     }
@@ -1374,7 +1385,15 @@ mod tests {
                 let mut scroll = row_with(&markdown, top) + below;
                 let shown = markdown.content()[usize::from(scroll)].clone();
 
-                reflow_markdown(&mut markdown, &text, new_width, &mut scroll, 20, &mut None);
+                reflow_markdown(
+                    &mut markdown,
+                    &text,
+                    new_width,
+                    &mut scroll,
+                    20,
+                    &mut None,
+                    &mut md_tui::parser::ReflowCache::default(),
+                );
 
                 let line = &markdown.content()[usize::from(scroll)];
                 if same_line {
@@ -1394,10 +1413,19 @@ mod tests {
         let start = row_with(&markdown, "s1w30");
         let mut scroll = start;
         let mut anchor = None;
+        let mut cache = md_tui::parser::ReflowCache::default();
 
         // One column at a time, as when dragging a pane border
         for width in (58..78).rev().chain(59..=78) {
-            reflow_markdown(&mut markdown, &text, width, &mut scroll, 20, &mut anchor);
+            reflow_markdown(
+                &mut markdown,
+                &text,
+                width,
+                &mut scroll,
+                20,
+                &mut anchor,
+                &mut cache,
+            );
         }
 
         assert_eq!(scroll, start);
@@ -1409,14 +1437,31 @@ mod tests {
         let mut markdown = parse_markdown(Some("example.md"), &text, 78);
         let mut scroll = row_with(&markdown, "s1w50");
         let mut anchor = None;
-        reflow_markdown(&mut markdown, &text, 58, &mut scroll, 20, &mut anchor);
+        let mut cache = md_tui::parser::ReflowCache::default();
+        reflow_markdown(
+            &mut markdown,
+            &text,
+            58,
+            &mut scroll,
+            20,
+            &mut anchor,
+            &mut cache,
+        );
 
         // Text added above the view moves other text to the same scroll
         let text = format!("Added\n\nAdded\n\n{text}");
         markdown = parse_markdown(Some("example.md"), &text, 58);
         let shown = markdown.content()[usize::from(scroll)].clone();
         let first_word = shown.split_whitespace().next().unwrap();
-        reflow_markdown(&mut markdown, &text, 48, &mut scroll, 20, &mut anchor);
+        reflow_markdown(
+            &mut markdown,
+            &text,
+            48,
+            &mut scroll,
+            20,
+            &mut anchor,
+            &mut cache,
+        );
 
         let line = &markdown.content()[usize::from(scroll)];
         assert!(line.contains(first_word), "{first_word} not in {line:?}");
