@@ -110,6 +110,7 @@ impl From<MdParseEnum> for WordType {
             | MdParseEnum::DetailsSummary
             | MdParseEnum::Image
             | MdParseEnum::ItalicStr
+            | MdParseEnum::LinkDef
             | MdParseEnum::ListContainer
             | MdParseEnum::OrderedList
             | MdParseEnum::StrikethroughStr

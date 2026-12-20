@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ops::Range,
     sync::atomic::{AtomicU32, Ordering},
 };
@@ -58,15 +59,82 @@ pub fn parse_markdown(name: Option<&str>, content: &str, width: u16) -> Componen
 fn parse_tree(content: &str) -> Option<ParseRoot> {
     let root: Pairs<'_, Rule> = MdParser::parse(Rule::txt, content).ok()?;
     let root_pair = root.into_iter().next().unwrap();
+    let mut defs = LinkDefs::default();
+    collect_link_defs(&root_pair, &mut defs);
     let lines = LineIndex::new(content);
-    let children = parse_text(root_pair, &lines)
+    let children = parse_text(root_pair, &lines, &defs)
         .children_owned()
         .into_iter()
         .dedup_by(|x, y| {
             x.kind() == MdParseEnum::BlockSeparator && y.kind == MdParseEnum::BlockSeparator
         })
-        .collect();
-    Some(ParseRoot::new(None, children))
+        .collect::<Vec<_>>();
+    Some(ParseRoot::new(None, drop_separators_around_defs(children)))
+}
+
+/// Normalized label -> destination; the first definition of a label wins.
+type LinkDefs = HashMap<String, String>;
+
+/// Definitions may precede or follow their references, so collect them first.
+fn collect_link_defs(pair: &Pair<'_, Rule>, defs: &mut LinkDefs) {
+    if pair.as_rule() == Rule::link_def {
+        let mut label = None;
+        let mut target = None;
+        for child in pair.clone().into_inner() {
+            match child.as_rule() {
+                Rule::link_def_label if label.is_none() => label = Some(child.as_str()),
+                Rule::link_def_target if target.is_none() => target = Some(child.as_str()),
+                _ => {}
+            }
+        }
+        if let (Some(label), Some(target)) = (label, target) {
+            let key = normalize_link_label(label);
+            if !key.is_empty() {
+                defs.entry(key)
+                    .or_insert_with(|| strip_angle_brackets(target.trim()).to_owned());
+            }
+        }
+        return;
+    }
+    for child in pair.clone().into_inner() {
+        collect_link_defs(&child, defs);
+    }
+}
+
+/// GFM normalization: case fold, trim, collapse internal whitespace.
+fn normalize_link_label(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn strip_angle_brackets(dest: &str) -> &str {
+    if dest.len() >= 2 && dest.starts_with('<') && dest.ends_with('>') {
+        &dest[1..dest.len() - 1]
+    } else {
+        dest
+    }
+}
+
+/// A separator beside a definition would render as a stray blank line.
+fn drop_separators_around_defs(children: Vec<ParseNode>) -> Vec<ParseNode> {
+    let mut kept = Vec::with_capacity(children.len());
+    let mut iter = children.into_iter().peekable();
+    while let Some(node) = iter.next() {
+        let beside_def = node.kind() == MdParseEnum::BlockSeparator
+            && (kept
+                .last()
+                .is_some_and(|n: &ParseNode| n.kind() == MdParseEnum::LinkDef)
+                || iter
+                    .peek()
+                    .is_some_and(|n| n.kind() == MdParseEnum::LinkDef));
+        if !beside_def {
+            kept.push(node);
+        }
+    }
+    kept
 }
 
 /// The width-dependent half: layout and post-processing.
@@ -137,7 +205,7 @@ impl LineIndex {
     }
 }
 
-fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex) -> ParseNode {
+fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex, defs: &LinkDefs) -> ParseNode {
     let first_line = lines.line_of(pair.as_span().start())
         + pair
             .as_str()
@@ -165,13 +233,57 @@ fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex) -> ParseNode {
         content.retain(|c| c != '\r');
     }
     let mut component = ParseNode::new_at_lines(pair.as_rule().into(), content, source_lines);
+    let ref_label = match pair.as_rule() {
+        Rule::link => ref_link_label(pair.as_str()),
+        _ => None,
+    };
     // A latex node carries the whole formula, converted as a unit so multi-word
     // expressions stay intact; its latex_word chunks would split it apart.
-    if pair.as_rule() != Rule::latex {
-        let children = parse_node_children(pair.into_inner(), lines);
+    // A link_def only feeds the definition map.
+    if pair.as_rule() != Rule::latex && pair.as_rule() != Rule::link_def {
+        let children = parse_node_children(pair.into_inner(), lines, defs);
         component.add_children(children);
+        if let Some(label) = ref_label {
+            resolve_ref_link(&mut component, &label, defs);
+        }
     }
     component
+}
+
+/// The label a reference link resolves by; `None` for non-reference links.
+fn ref_link_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_start_matches(['\n', ' ', '\t']);
+    if !trimmed.starts_with('[') || trimmed.starts_with("[[") || !trimmed.ends_with(']') {
+        return None;
+    }
+    let close = trimmed.find(']')?;
+    let text = &trimmed[1..close];
+    match trimmed[close + 1..].strip_prefix('[') {
+        Some(rest) => {
+            let end = rest.find(']')?;
+            let label = &rest[..end];
+            // The collapsed `[text][]` resolves by the text itself.
+            Some(if label.is_empty() {
+                text.to_owned()
+            } else {
+                label.to_owned()
+            })
+        }
+        None => Some(text.to_owned()),
+    }
+}
+
+/// Resolved refs gain a link-data child; unresolved ones become literal text.
+fn resolve_ref_link(node: &mut ParseNode, label: &str, defs: &LinkDefs) {
+    match defs.get(&normalize_link_label(label)) {
+        Some(url) => node
+            .children
+            .push(ParseNode::new(MdParseEnum::LinkData, url.clone())),
+        None => {
+            node.set_kind(MdParseEnum::Word);
+            node.children.clear();
+        }
+    }
 }
 
 /// Render a matched `$...$`/`$$...$$` formula as Unicode text. The raw span
@@ -236,10 +348,14 @@ fn exceeds_math_nesting(formula: &str) -> bool {
     false
 }
 
-fn parse_node_children(pair: Pairs<'_, Rule>, lines: &LineIndex) -> Vec<ParseNode> {
+fn parse_node_children(
+    pair: Pairs<'_, Rule>,
+    lines: &LineIndex,
+    defs: &LinkDefs,
+) -> Vec<ParseNode> {
     let mut children = Vec::new();
     for inner_pair in pair {
-        children.push(parse_text(inner_pair, lines));
+        children.push(parse_text(inner_pair, lines, defs));
     }
     children
 }
@@ -281,6 +397,10 @@ fn node_to_component(root: ParseRoot, width: u16) -> ComponentRoot {
 fn parse_components(parse_node: ParseNode, width: u16, doc: Option<&str>) -> Vec<Component> {
     if parse_node.kind() == MdParseEnum::Details {
         return parse_details(parse_node, width, doc);
+    }
+    // A link reference definition renders nothing.
+    if parse_node.kind() == MdParseEnum::LinkDef {
+        return Vec::new();
     }
     let source_lines = parse_node.source_lines();
     let mut component = parse_component(parse_node, width, doc);
@@ -968,6 +1088,7 @@ pub enum MdParseEnum {
     Latex,
     Link,
     LinkData,
+    LinkDef,
     ListContainer,
     Note,
     OrderedList,
@@ -1041,6 +1162,7 @@ impl From<Rule> for MdParseEnum {
             Rule::block_sep => Self::BlockSeparator,
             Rule::horizontal_sep => Self::HorizontalSeparator,
             Rule::link_data | Rule::wiki_link_data => Self::LinkData,
+            Rule::link_def => Self::LinkDef,
             Rule::details => Self::Details,
             Rule::details_body => Self::DetailsBody,
             Rule::details_open_attr => Self::DetailsOpenAttr,
@@ -1089,6 +1211,11 @@ impl From<Rule> for MdParseEnum {
             | Rule::WHITESPACE_S
             | Rule::wiki_link
             | Rule::link_emphasis
+            | Rule::ref_link_line
+            | Rule::h_link
+            | Rule::link_def_label
+            | Rule::link_def_target
+            | Rule::link_def_title
             | Rule::wiki_presentation_char
             | Rule::footnote_ref_container
             | Rule::details_open_tag
@@ -1269,6 +1396,123 @@ mod tests {
             "nested fractions not converted: {text:?}"
         );
         assert!(!text.contains("\\frac"), "raw command leaked: {text:?}");
+    }
+
+    fn link_urls(markdown: &ComponentRoot) -> Vec<&str> {
+        markdown
+            .components()
+            .iter()
+            .flat_map(|c| c.meta_info())
+            .filter(|w| w.kind() == WordType::LinkData)
+            .map(|w| w.content())
+            .collect()
+    }
+
+    #[test]
+    fn reference_links_resolve_in_all_three_forms() {
+        let doc = "Full [text][label], collapsed [label][] and shortcut [label].\n\n\
+                   [label]: https://example.com\n";
+        let markdown = parse_markdown(None, doc, 80);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(
+            text.contains("Full text, collapsed label and shortcut label."),
+            "got: {text:?}"
+        );
+        assert_eq!(markdown.num_links(), 3);
+        let urls = link_urls(&markdown);
+        assert_eq!(urls, ["https://example.com"; 3], "got: {urls:?}");
+    }
+
+    #[test]
+    fn reference_labels_match_case_insensitively_and_normalize_whitespace() {
+        let doc = "[FOO][BaR] and [foo bar]\n\n\
+                   [bar]: https://example.com\n[foo   BAR]: https://other.example\n";
+        let markdown = parse_markdown(None, doc, 80);
+        assert_eq!(
+            link_urls(&markdown),
+            ["https://example.com", "https://other.example"]
+        );
+    }
+
+    #[test]
+    fn the_first_reference_definition_wins() {
+        let markdown = parse_markdown(None, "[x][foo]\n\n[foo]: /url1\n[foo]: /url2\n", 80);
+        assert_eq!(link_urls(&markdown), ["/url1"]);
+    }
+
+    #[test]
+    fn reference_definitions_accept_titles_and_angle_destinations() {
+        let markdown = parse_markdown(None, "[t]: <https://example.com> \"title\"\n\n[t]\n", 80);
+        assert_eq!(link_urls(&markdown), ["https://example.com"]);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(!text.contains("title"), "title leaked into text: {text:?}");
+    }
+
+    #[test]
+    fn inline_links_take_precedence_over_reference_definitions() {
+        let doc = "[foo](https://inline.example) and [foo]\n\n[foo]: https://ref.example\n";
+        let markdown = parse_markdown(None, doc, 80);
+        assert_eq!(
+            link_urls(&markdown),
+            ["https://inline.example", "https://ref.example"]
+        );
+    }
+
+    #[test]
+    fn undefined_reference_links_render_as_literal_text() {
+        let markdown = parse_markdown(None, "see [foo] and [bar][baz] here\n", 80);
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(
+            text.contains("[foo]") && text.contains("[bar][baz]"),
+            "got: {text:?}"
+        );
+        assert_eq!(markdown.num_links(), 0);
+    }
+
+    #[test]
+    fn link_definitions_render_nothing() {
+        let markdown = parse_markdown(
+            None,
+            "before\n\n[label]: https://example.com\n\nafter\n",
+            80,
+        );
+        let text: String = markdown.words().iter().map(|w| w.content()).collect();
+        assert!(
+            !text.contains("label") && !text.contains("example.com"),
+            "got: {text:?}"
+        );
+        assert!(
+            text.contains("before") && text.contains("after"),
+            "got: {text:?}"
+        );
+    }
+
+    #[test]
+    fn reference_links_work_in_headings() {
+        let markdown = parse_markdown(
+            None,
+            "# Title [foo] end\n\n[foo]: https://example.com\n",
+            80,
+        );
+        let components = markdown.components();
+        let heading = components
+            .iter()
+            .find(|c| matches!(c.kind(), TextNode::Heading))
+            .expect("a heading");
+        assert_eq!(heading.content_as_lines().join(""), "Title foo end");
+        assert_eq!(link_urls(&markdown), ["https://example.com"]);
+    }
+
+    #[test]
+    fn footnote_definitions_are_not_link_definitions() {
+        let markdown = parse_markdown(None, "text[^a]\n\n[^a]: the note\n", 80);
+        assert!(
+            markdown
+                .components()
+                .iter()
+                .any(|c| matches!(c.kind(), TextNode::Footnote)),
+            "footnote was consumed as a link definition"
+        );
     }
 
     #[test]
