@@ -100,7 +100,7 @@ pub fn render_text_component(
         TextNode::Quote => render_quote(area, buf, component, clips, &colors, links),
         TextNode::LineBreak => (),
         TextNode::HorizontalSeparator => render_horizontal_separator(area, buf),
-        TextNode::Image => todo!(),
+        TextNode::Image => unreachable!("Images render as Component::Image, never as text"),
         TextNode::Footnote => (),
         TextNode::DetailsSummary { folded, .. } => {
             render_details_summary(area, buf, component, *folded, &colors);
