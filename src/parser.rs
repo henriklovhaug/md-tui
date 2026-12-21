@@ -801,7 +801,7 @@ fn parse_component(parse_node: ParseNode, width: u16, doc: Option<&str>) -> Comp
             words.push(Word::new(_rest, WordType::Footnote));
             Component::TextComponent(TextComponent::new(TextNode::Footnote, words))
         }
-        _ => todo!("Not implemented for {:?}", parse_node.kind()),
+        _ => unreachable!("Not a block-level kind: {:?}", parse_node.kind()),
     }
 }
 
@@ -1221,7 +1221,9 @@ impl From<Rule> for MdParseEnum {
             | Rule::details_open_tag
             | Rule::details_close_tag
             | Rule::summary_open_tag
-            | Rule::summary_close_tag => todo!(),
+            | Rule::summary_close_tag => {
+                unreachable!("Structural rule {value:?} reached the parse tree")
+            }
         }
     }
 }
