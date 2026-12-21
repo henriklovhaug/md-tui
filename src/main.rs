@@ -56,6 +56,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }));
 
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--help" || a == "-h") {
+        print!("{}", help_text());
+        std::process::exit(0);
+    }
     if args
         .get(1)
         .is_some_and(|a| a == "--version" || a == "-V" || a == "-v")
@@ -114,6 +118,41 @@ fn restore_terminal() -> Option<io::Error> {
         err.get_or_insert(e);
     }
     err
+}
+
+fn help_text() -> String {
+    format!(
+        "\
+mdt {version} — a terminal markdown viewer
+
+Usage:
+    mdt [FILE]           View a markdown file
+    mdt                  Browse markdown files from the current directory
+    cat FILE.md | mdt    View markdown piped from stdin
+
+Options:
+    -h, --help           Print this help
+    -V, --version        Print version
+
+Keys:
+    j/k or ↓/↑           Scroll down/up            d/u or →/←   Page down/up
+    p/P                  Half page down/up         g/G          Top/bottom of file
+    <n>G                 Go to source line <n>     f or /       Search
+    n/N                  Next/previous result      s/S          Select a link
+    c                    Select annotation         D            Select <details>
+    x/X                  Select code               K            Hover link target
+    y                    Copy selection            <Enter>      Open/select/toggle
+    Esc                  Back to normal mode       e            Edit in $EDITOR
+    t                    File tree                 b            Back to previous file
+    o                    Sort file tree            H            Heading navigator
+    T                    Theme chooser             ?            Toggle help
+    q                    Quit
+
+Keys are configurable in ~/.config/mdt/config.toml.
+Documentation: https://github.com/henriklovhaug/md-tui
+",
+        version = env!("CARGO_PKG_VERSION")
+    )
 }
 
 fn run_app(
