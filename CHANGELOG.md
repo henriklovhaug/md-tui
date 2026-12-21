@@ -1,3 +1,24 @@
+# Version 0.13.0
+
+- Render LaTeX math as Unicode
+- Support reference links
+- Support regex search, toggled with Tab in the search box
+- Make external links clickable with OSC 8 in supporting terminals
+- Support bold and italic link text
+- Support column alignment in tables with `:` markers in separator rows
+- Support large font for top level headings
+- Add a `--help` flag
+- Limit how deep the file scan walks, capped at 5 levels by default and
+  configurable with `scan_depth` or `MDT_SCAN_DEPTH`
+- Keep the top row in place when the terminal width changes (@ancri)
+- Fix document text not being cleared around the search bar
+- Fix code selection not exiting after copy and table scroll position
+- Fix too wide mermaid diagrams not being clipped
+- Fix inline code selection in tables
+- Reduce binary size by trimming image dependencies
+- Speed up rendering by reusing the parse tree on resize and skipping inline
+  rule lookups for plain characters
+
 # Version 0.12.0
 
 - Add clipboard copying for code blocks and inline code
