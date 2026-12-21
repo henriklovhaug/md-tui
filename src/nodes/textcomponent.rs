@@ -466,6 +466,7 @@ impl TextComponent {
         let mut spans: Vec<(usize, usize, usize)> = Vec::new();
         let mut start: Option<(usize, usize)> = None;
         let mut len = 0;
+        let is_table = matches!(self.kind_ref(), TextNode::Table(_, _));
         for (row, words) in self.content.iter().enumerate() {
             for (index, word) in words.iter().enumerate() {
                 if is_span_word(word) {
@@ -476,9 +477,11 @@ impl TextComponent {
                     len = 0;
                 }
             }
-        }
-        if let Some((start_row, start_index)) = start {
-            spans.push((start_row, start_index, len));
+            // Spans cannot cross a cell boundary; wrapped paragraph rows are one span.
+            if is_table && let Some((start_row, start_index)) = start.take() {
+                spans.push((start_row, start_index, len));
+                len = 0;
+            }
         }
         spans
     }
@@ -1601,6 +1604,19 @@ mod tests {
         // span. The span lives in cell 5, which is no longer the row to scroll
         // to.
         assert_eq!(table.inline_code_span_rows(), vec![3]);
+    }
+
+    #[test]
+    fn adjacent_code_cells_do_not_merge_into_one_span() {
+        let markdown =
+            crate::parser::parse_markdown(None, "| a | b |\n|---|---|\n| `x` | `y` |\n", 80);
+        let table = markdown
+            .components()
+            .into_iter()
+            .find(|c| matches!(c.kind_ref(), TextNode::Table(_, _)))
+            .expect("a table");
+        assert_eq!(table.num_inline_code_spans(), 2);
+        assert_eq!(table.inline_code_span_rows(), vec![3, 3]);
     }
 
     #[test]
