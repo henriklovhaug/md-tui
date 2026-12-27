@@ -63,7 +63,7 @@ task_marker       = _{ task_open | task_complete }
 quote_prefix      = _{ ">" }
 code_block_prefix =  { "```" | "~~~" }
 table_prefix      =  { "|" }
-list_prefix       =  { (WHITESPACE_S* ~ "-") | (NUMBER+ ~ ". ") }
+list_prefix       =  { (WHITESPACE_S* ~ "-") | (WHITESPACE_S* ~ "*" ~ WHITESPACE_S) | (NUMBER+ ~ ". ") }
 heading_prefix    =  { "#" }
 
 forbidden_sentence_prefix = {

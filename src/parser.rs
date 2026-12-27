@@ -1615,6 +1615,48 @@ mod tests {
     }
 
     #[test]
+    fn star_bulleted_items_split_into_their_own_rows() {
+        // Regression issue #321: `*` was missing from the list prefix, so the next
+        // item's marker leaked into the previous item as literal text.
+        let md = "* item a\n* item b\n- item c\n";
+        let root = parse_markdown(None, md, 80);
+        let comps = root.components();
+        let items: Vec<_> = comps
+            .iter()
+            .filter(|c| c.kind() == TextNode::List)
+            .collect();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].content_as_lines(),
+            ["• item a", "• item b", "• item c"]
+        );
+    }
+
+    #[test]
+    fn a_star_list_after_a_paragraph_starts_its_own_list() {
+        // Regression #321: without the prefix, the list lines joined the
+        // paragraph above instead of starting a list.
+        let md = "text\n* item a\n* item b\n";
+        let kinds = component_kinds(md);
+        assert_eq!(
+            kinds,
+            [
+                TextNode::Paragraph,
+                TextNode::LineBreak,
+                TextNode::List,
+                TextNode::LineBreak
+            ]
+        );
+        let root = parse_markdown(None, md, 80);
+        let list = root
+            .components()
+            .into_iter()
+            .find(|c| c.kind() == TextNode::List)
+            .expect("list");
+        assert_eq!(list.content_as_lines(), ["• item a", "• item b"]);
+    }
+
+    #[test]
     fn double_space_breaks_the_line_in_a_paragraph() {
         let md = "first line  \nsecond line\n";
         let root = parse_markdown(None, md, 80);
