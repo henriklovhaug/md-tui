@@ -1924,6 +1924,24 @@ mod tests {
     }
 
     #[test]
+    fn a_trailing_inline_code_span_is_a_code_item() {
+        // Regression: a span at the end of its paragraph had no following
+        // word to flush it, so code navigation reported "No code found".
+        let md = "# Title\n\n`dummy-code`\n";
+        let markdown = parsed(md);
+        assert_eq!(markdown.num_code_items(true), 1);
+
+        let mut markdown = parsed(md);
+        markdown.select_code_item(0, true).expect("select span");
+        let mut app = App::default();
+        app.code_selected = true;
+        assert_eq!(
+            selected_text_to_copy(&app, &markdown, 20).expect("copy text"),
+            "dummy-code"
+        );
+    }
+
+    #[test]
     fn inline_code_in_row_collects_every_span() {
         let root = parsed("Use `std::io` and `std::fmt` here.");
         let para = root

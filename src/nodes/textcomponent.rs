@@ -483,6 +483,10 @@ impl TextComponent {
                 len = 0;
             }
         }
+        // A span that ends the content has no trailing word to flush it.
+        if let Some((start_row, start_index)) = start {
+            spans.push((start_row, start_index, len));
+        }
         spans
     }
 
