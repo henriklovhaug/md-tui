@@ -1,3 +1,9 @@
+# Version 0.13.1
+
+- Fix lists with `*` bullets merging items into one row instead of splitting
+  them
+- Fix inline code at the end of a paragraph not being found when copying
+
 # Version 0.13.0
 
 - Render LaTeX math as Unicode
