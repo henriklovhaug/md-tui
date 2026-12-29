@@ -184,6 +184,7 @@ pub fn reflow_document(
 /// document prefix per call; asking it per node made tree building quadratic.
 /// Only `\n` starts a line: a lone `\r` does not, matching `line_col`.
 struct LineIndex {
+    first_line: usize,
     starts: Vec<usize>,
 }
 
@@ -196,12 +197,23 @@ impl LineIndex {
                 starts.push(i + 1);
             }
         }
-        Self { starts }
+        Self {
+            first_line: 1,
+            starts,
+        }
+    }
+
+    /// The index of a single line that was cut out of the document.
+    fn of_line(line: usize) -> Self {
+        Self {
+            first_line: line,
+            starts: vec![0],
+        }
     }
 
     /// The 1-based line number containing byte `offset`.
     fn line_of(&self, offset: usize) -> usize {
-        self.starts.partition_point(|&start| start <= offset)
+        self.first_line - 1 + self.starts.partition_point(|&start| start <= offset)
     }
 }
 
@@ -245,7 +257,11 @@ fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex, defs: &LinkDefs) -> Parse
     // expressions stay intact; its latex_word chunks would split it apart.
     // A link_def only feeds the definition map.
     if pair.as_rule() != Rule::latex && pair.as_rule() != Rule::link_def {
-        let children = parse_node_children(pair.into_inner(), lines, defs);
+        let children = if pair.as_rule() == Rule::table {
+            parse_table(pair, lines, defs)
+        } else {
+            parse_node_children(pair.into_inner(), lines, defs)
+        };
         component.add_children(children);
         if let Some(label) = ref_label {
             resolve_ref_link(&mut component, &label, defs);
@@ -382,6 +398,73 @@ fn parse_node_children(
         children.push(parse_text(inner_pair, lines, defs));
     }
     children
+}
+
+/// The cells of a table, with as many in every row as there are columns: a
+/// short row gets empty cells and the surplus of a long one is dropped.
+fn parse_table(table: Pair<'_, Rule>, lines: &LineIndex, defs: &LinkDefs) -> Vec<ParseNode> {
+    let (separators, rows): (Vec<_>, Vec<_>) = table
+        .into_inner()
+        .partition(|pair| pair.as_rule() == Rule::table_separator);
+    let column_count = separators.len();
+    let mut children = Vec::new();
+    for (i, row) in rows.into_iter().enumerate() {
+        let line = LineIndex::of_line(lines.line_of(row.as_span().start()));
+        let mut cells = parse_table_row(row.as_str().trim(), column_count, &line, defs);
+        if i == 0 && cells.len() != column_count {
+            // Without separators the table counts as malformed.
+            return cells;
+        }
+        cells.resize_with(column_count, || {
+            ParseNode::new(MdParseEnum::TableCell, String::new())
+        });
+        children.extend(cells);
+    }
+    children.extend(
+        separators
+            .into_iter()
+            .map(|pair| parse_text(pair, lines, defs)),
+    );
+    children
+}
+
+fn parse_table_row(
+    row: &str,
+    column_count: usize,
+    lines: &LineIndex,
+    defs: &LinkDefs,
+) -> Vec<ParseNode> {
+    let parse = |rule, text| {
+        MdParser::parse(rule, text)
+            .map(|pairs| parse_node_children(pairs, lines, defs))
+            .unwrap_or_default()
+    };
+    // A `|` inside code or math is part of the cell, as long as the row then
+    // has the right number of cells. Otherwise every unescaped `|` ends one.
+    let cells = parse(Rule::table_row, row);
+    if cells.len() == column_count {
+        return cells;
+    }
+    split_at_pipes(row)
+        .into_iter()
+        .flat_map(|cell| parse(Rule::table_cell, cell))
+        .collect()
+}
+
+fn split_at_pipes(row: &str) -> Vec<&str> {
+    let row = row.strip_prefix('|').unwrap_or(row);
+    let mut cells = Vec::new();
+    let mut start = 0;
+    for (i, _) in row.match_indices('|') {
+        if !row[..i].ends_with('\\') {
+            cells.push(&row[start..i]);
+            start = i + 1;
+        }
+    }
+    if start < row.len() {
+        cells.push(&row[start..]);
+    }
+    cells
 }
 
 /// Whitespace around a newline marks the break, not content: a trailing run
@@ -780,7 +863,7 @@ fn parse_component(parse_node: ParseNode, width: u16, doc: Option<&str>) -> Comp
 
                 for word in get_leaf_nodes(cell) {
                     let word_type = WordType::from(word.kind());
-                    let mut content = word.content().to_owned();
+                    let mut content = word.content().replace("\\|", "|");
 
                     if matches!(word.kind(), MdParseEnum::WikiLink | MdParseEnum::InlineLink) {
                         let comp = Word::new(content.clone(), WordType::LinkData);
@@ -1171,7 +1254,7 @@ impl From<Rule> for MdParseEnum {
             }
             Rule::sentence | Rule::t_sentence | Rule::footnote_sentence => Self::Sentence,
             Rule::hard_break => Self::HardBreak,
-            Rule::table_cell | Rule::table_body_cell => Self::TableCell,
+            Rule::table_cell | Rule::table_line => Self::TableCell,
             Rule::table_separator => Self::TableSeparator,
             Rule::u_list => Self::UnorderedList,
             Rule::o_list => Self::OrderedList,
@@ -1209,7 +1292,6 @@ impl From<Rule> for MdParseEnum {
             | Rule::quote_prefix
             | Rule::code_block_prefix
             | Rule::table_prefix
-            | Rule::table_cell_content
             | Rule::emphasis_newline
             | Rule::list_prefix
             | Rule::forbidden_sentence_prefix => Self::Paragraph,
@@ -1242,6 +1324,10 @@ impl From<Rule> for MdParseEnum {
             | Rule::link_def_title
             | Rule::wiki_presentation_char
             | Rule::footnote_ref_container
+            | Rule::table_row
+            | Rule::table_separators
+            | Rule::table_head
+            | Rule::other_block
             | Rule::details_open_tag
             | Rule::details_close_tag
             | Rule::summary_open_tag
@@ -2520,6 +2606,91 @@ Last.
         assert_eq!(tables.len(), 2, "one blank line must end the first table");
         assert_eq!(tables[0].content_as_lines(), ["Item Qty", "Apples 4"]);
         assert_eq!(tables[1].content_as_lines(), ["Code Score", "X 9"]);
+    }
+
+    /// The cells of every table in `md`, row by row, joined with ` / `.
+    fn table_rows(md: &str) -> Vec<Vec<String>> {
+        parse_markdown(None, md, 80)
+            .components()
+            .iter()
+            .filter_map(|component| match component.kind() {
+                TextNode::Table(widths, _) => Some((widths.len().max(1), component.content())),
+                _ => None,
+            })
+            .map(|(columns, cells)| {
+                cells
+                    .chunks(columns)
+                    .map(|row| {
+                        row.iter()
+                            .map(|cell| cell.iter().map(Word::content).join(""))
+                    })
+                    .map(|mut row| row.join(" / "))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_table_needs_no_outer_pipes() {
+        let rows = [["Key / Action", "q / Quit", "j / Down"]];
+        assert_eq!(
+            table_rows("Key | Action\n--- | ---\nq | Quit\nj | Down\n"),
+            rows
+        );
+        assert_eq!(
+            table_rows("| Key | Action\n|---|---\n| q | Quit\n| j | Down\n"),
+            rows
+        );
+        assert_eq!(
+            table_rows("Some text\nKey | Action\n:-- | --:\nq | Quit\nj | Down\n\nMore"),
+            rows
+        );
+    }
+
+    #[test]
+    fn spaces_after_the_last_pipe_do_not_break_a_table() {
+        assert_eq!(
+            table_rows("| Key | Action |  \n|---|---|  \n| q | Quit |  \r\n| j | Down |\t\n"),
+            [["Key / Action", "q / Quit", "j / Down"]]
+        );
+    }
+
+    #[test]
+    fn every_table_row_gets_as_many_cells_as_there_are_columns() {
+        assert_eq!(
+            table_rows("| A | B |\n|---|---|\n| 1 |\n| 2 | 3 | 4 |\n|  | 5 |\n"),
+            [["A / B", "1 / ", "2 / 3", " / 5"]]
+        );
+    }
+
+    #[test]
+    fn an_unmatched_marker_stays_in_its_table_cell() {
+        assert_eq!(
+            table_rows(
+                "| Plan | Price |\n|---|---|\n| [Free | $0 |\n| Team] | $9 |\n| `a | b` |\n"
+            ),
+            [["Plan / Price", "[Free / $0", "Team] / $9", "`a / b`"]]
+        );
+    }
+
+    #[test]
+    fn pipes_inside_a_table_cell() {
+        assert_eq!(
+            table_rows("| Type | Use |\n|---|---|\n| `a \\| b` | c \\| d |\n| `a|b` | e |\n"),
+            [["Type / Use", "a | b / c | d", "a|b / e"]]
+        );
+    }
+
+    #[test]
+    fn text_with_a_pipe_is_not_a_table() {
+        for md in [
+            "a | b\nc | d\n",
+            "a | b\n---\n",
+            "- a | b\n--- | ---\n",
+            "    a | b\n    --- | ---\n",
+        ] {
+            assert!(table_rows(md).is_empty(), "{md:?}");
+        }
     }
 
     #[test]
