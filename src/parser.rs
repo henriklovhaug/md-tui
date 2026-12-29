@@ -233,6 +233,10 @@ fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex, defs: &LinkDefs) -> Parse
         content.retain(|c| c != '\r');
     }
     let mut component = ParseNode::new_at_lines(pair.as_rule().into(), content, source_lines);
+    if pair.as_rule() == Rule::link && is_html_tag(pair.as_str()) {
+        component.set_kind(MdParseEnum::Word);
+        return component;
+    }
     let ref_label = match pair.as_rule() {
         Rule::link => ref_link_label(pair.as_str()),
         _ => None,
@@ -248,6 +252,26 @@ fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex, defs: &LinkDefs) -> Parse
         }
     }
     component
+}
+
+/// The grammar matches any `<word>` as a link, but only `<scheme:...>` and
+/// `<user@host>` are. The rest is HTML such as `<br>` and stays literal text.
+fn is_html_tag(raw: &str) -> bool {
+    let trimmed = raw.trim_start_matches(['\n', ' ', '\t']);
+    let Some(target) = trimmed.strip_prefix('<') else {
+        return false;
+    };
+    let is_url = target.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.len() > 1
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    let is_email = target.split_once('@').is_some_and(|(user, host)| {
+        !user.is_empty() && host.starts_with(|c: char| c.is_ascii_alphanumeric())
+    });
+    !is_url && !is_email
 }
 
 /// The label a reference link resolves by; `None` for non-reference links.
@@ -2016,6 +2040,39 @@ mod tests {
         // Regression: `*` no longer matches `link_word`, so the fallback has
         // to keep the text in a single selectable link.
         assert_link_selectable("[a * b](https://example.com)\n", &["a ", "*", " ", "b"]);
+    }
+
+    #[test]
+    fn html_tags_are_literal_text_and_not_links() {
+        for md in [
+            "Press <kbd>Esc</kbd> to leave<br>the search.\n",
+            "- Press <kbd>Esc</kbd> to leave\n",
+            "> Press <kbd>Esc</kbd> to leave\n",
+            "### Press <kbd>Esc</kbd> to leave\n",
+            "| Key |\n| --- |\n| Press <kbd>Esc</kbd> to leave |\n",
+        ] {
+            let root = parse_markdown(None, md, 80);
+            let text: String = root
+                .words()
+                .iter()
+                .filter(|w| w.is_renderable())
+                .map(|w| w.content())
+                .collect();
+            assert!(
+                text.contains("Press <kbd>Esc</kbd> to leave"),
+                "{md:?} rendered as {text:?}"
+            );
+            assert_eq!(root.num_links(), 0, "no link in {md:?}");
+        }
+    }
+
+    #[test]
+    fn urls_and_emails_in_angle_brackets_are_links() {
+        let md = "See <https://example.com/a?b=c> or <me@example.com>,<br>not <b>this</b>.\n";
+        assert_eq!(
+            link_urls(&parse_markdown(None, md, 80)),
+            ["https://example.com/a?b=c", "me@example.com"]
+        );
     }
 
     #[test]
