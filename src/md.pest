@@ -25,7 +25,7 @@ p_char           = _{
 }
 s_char           = _{ (!(NEWLINE | comment | WHITESPACE_S | "~~") ~ ANY)+ }
 t_char           = _{
-    ((!NEWLINE ~ !WHITESPACE_S ~ !t_syntax_start ~ ANY) | (!(NEWLINE | comment | critic_markup | code | bold_italic | italic_var_1 | bold | strikethrough | latex | WHITESPACE_S | "|") ~ ANY))+
+    ("\\|" | (!NEWLINE ~ !WHITESPACE_S ~ !t_syntax_start ~ ANY) | (!(NEWLINE | comment | critic_markup | code | bold_italic | italic_var_1 | bold | strikethrough | latex | WHITESPACE_S | "|") ~ ANY))+
 }
 wiki_link_char   = _{ (!(NEWLINE | WHITESPACE_S | "|" | "[[" | "]]") ~ ANY)+ }
 inline_link_char = _{ (!(NEWLINE | WHITESPACE_S | "<" | ">") ~ ANY)+ }
@@ -67,7 +67,7 @@ list_prefix       =  { (WHITESPACE_S* ~ "-") | (WHITESPACE_S* ~ "*" ~ WHITESPACE
 heading_prefix    =  { "#" }
 
 forbidden_sentence_prefix = {
-    WHITESPACE_S* ~ NEWLINE ~ WHITESPACE_S* ~ (image | quote_prefix | code_block_prefix | table_prefix | list_prefix | heading_prefix | details_open_tag | details_close_tag)
+    WHITESPACE_S* ~ NEWLINE ~ (table_head | (WHITESPACE_S* ~ (image | quote_prefix | code_block_prefix | table_prefix | list_prefix | heading_prefix | details_open_tag | details_close_tag)))
 }
 
 // Emphasis may span a soft line break, but not a blank line or the start of
@@ -134,11 +134,22 @@ sentence          = _{ (critic_markup | latex | footnote_ref_container | code | 
 t_sentence        = _{ (!"|" ~ (critic_markup | latex | footnote_ref_container | code | link | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | t_normal))+ }
 footnote_sentence = _{ ((":" | (NEWLINE ~ "  ")) ~ WHITESPACE_S* ~ (critic_markup | latex | code | link | bold_italic | italic_var_1 | italic_var_2 | bold | strikethrough | normal+))+ }
 
-table_cell = { !table_separator ~ table_cell_content }
-// A body cell consumes at most one row-ending newline; another ends the table.
-table_body_cell    =  { "|" ~ WHITESPACE_S* ~ t_sentence* ~ WHITESPACE_S* ~ (("|" ~ " "* ~ NEWLINE) | NEWLINE)? }
-table_cell_content = _{ "|" ~ WHITESPACE_S* ~ t_sentence* ~ WHITESPACE_S* ~ ("|" ~ " "* ~ NEWLINE)? }
-table_separator    =  { ("|"? ~ (WHITESPACE_S | ":")* ~ "-"+ ~ (WHITESPACE_S | ":")* ~ "|") }
+// A table is found line by line. The cells of a line are then parsed on their
+// own with `table_row`, so an unmatched `[` or `$` cannot reach the next row.
+table_cell       =  { WHITESPACE_S* ~ (comment | t_sentence | WHITESPACE_S+)* }
+table_row        = _{ "|"? ~ table_cell ~ ("|" ~ &ANY ~ table_cell)* ~ "|"? }
+table_separator  =  { (WHITESPACE_S | ":")* ~ "-"+ ~ (WHITESPACE_S | ":")* }
+table_separators = _{
+    !(WHITESPACE_S* ~ "-" ~ WHITESPACE_S) ~ &((!(NEWLINE | "|") ~ ANY)* ~ "|") ~ WHITESPACE_S* ~ "|"? ~ table_separator ~ ("|" ~ table_separator)* ~ ("|" ~ WHITESPACE_S*)? ~ !(!NEWLINE ~ ANY)
+}
+// Without a leading `|` a line may also start another block, which wins.
+table_line  = @{ ((WHITESPACE_S* ~ "|") | (!other_block ~ (!("\n" | "\r" | "|") ~ ANY)* ~ "|")) ~ (!("\n" | "\r") ~ ANY)* }
+table_head  = _{ table_line ~ NEWLINE ~ table_separators }
+other_block = _{
+    "    "
+  | (" "{0, 3} ~ "\t")
+  | (WHITESPACE_S* ~ (image | quote_prefix | code_block_prefix | (("-" | "*" | "+") ~ WHITESPACE_S) | o_list_counter | ("#"{1, 6} ~ WHITESPACE_S) | details_open_tag | details_close_tag))
+}
 
 u_list = { indent ~ ("-" | "*") ~ WHITESPACE_S ~ ((task_marker ~ sentence*) | sentence+) }
 o_list = { indent ~ o_list_counter ~ sentence+ }
@@ -171,9 +182,7 @@ indented_code_block = {
 code_block          = {
     NEWLINE? ~ " "* ~ (("```" ~ programming_language? ~ code_line+ ~ " "* ~ "```") | ("~~~" ~ programming_language? ~ code_line+ ~ " "* ~ "~~~") | indented_code_block)
 }
-table               = {
-    NEWLINE? ~ WHITESPACE_S* ~ table_cell+ ~ NEWLINE? ~ WHITESPACE_S* ~ table_separator+ ~ (NEWLINE ~ WHITESPACE_S* ~ table_body_cell ~ (WHITESPACE_S* ~ table_body_cell)*)?
-}
+table               = { NEWLINE? ~ table_head ~ (NEWLINE ~ table_line)* ~ NEWLINE? }
 
 quote           =  { (NEWLINE? ~ WHITESPACE_S* ~ ">" ~ ((quote_marking | sentence | " ")+ | NEWLINE))+ }
 footnote        =  { NEWLINE? ~ "[^" ~ footnote_ref ~ "]" ~ footnote_sentence+ }
