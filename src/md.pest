@@ -11,7 +11,7 @@ i_char_var_1           = _{ (!(NEWLINE | comment | WHITESPACE_S | "_") ~ ANY)+ }
 i_char_var_2           = _{ (!(NEWLINE | comment | WHITESPACE_S | "*") ~ ANY)+ }
 indent                 =  { WHITESPACE_S* }
 latex_char             = _{ (!(NEWLINE | WHITESPACE_S | "$") ~ ANY)+ }
-link_presentation_char = _{ (!(NEWLINE | WHITESPACE_S | "[" | "]" | "*") ~ ANY)+ }
+link_presentation_char = _{ (!(NEWLINE | WHITESPACE_S | "![" | "[" | "]" | "*") ~ ANY)+ }
 wiki_presentation_char = _{ (!(NEWLINE | WHITESPACE_S | "[" | "]") ~ ANY)+ }
 link_data_char         = _{ (!(NEWLINE | WHITESPACE_S | "(" | ")") ~ ANY)+ }
 // The first characters an inline rule can start with. A character outside
@@ -93,8 +93,13 @@ latex                 =  {
     NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "$"+ ~ !" " ~ (NEWLINE ~ quote_prefix?)? ~ latex_word ~ (latex_word | (NEWLINE ~ quote_prefix?))* ~ "$"+ ~ !ASCII_ALPHANUMERIC
 }
 link                  =  { NEWLINE? ~ WHITESPACE_S* ~ (link_line | wiki_link | inline_link_wrapper | ref_link_line) }
-link_line             = _{ "[" ~ (link_emphasis | link_word | NEWLINE | link_star)+ ~ "]" ~ "(" ~ link_data+ ~ ")" }
-ref_link_line         = _{ "[" ~ (link_emphasis | link_word | NEWLINE | link_star)+ ~ "]" ~ ("[" ~ (!("]" | NEWLINE) ~ ANY)* ~ "]")? }
+link_line             = _{ "[" ~ (link_text | link_image)+ ~ "]" ~ "(" ~ link_data+ ~ ")" }
+ref_link_line         = _{ "[" ~ ((link_text+ ~ "]" ~ link_label?) | ((link_text | link_image)+ ~ "]" ~ link_label)) }
+link_text             = _{ link_emphasis | link_word | NEWLINE | link_star }
+link_label            = _{ "[" ~ (!("]" | NEWLINE) ~ ANY)* ~ "]" }
+// A badge is an image inside a link. Its alt text becomes the link text.
+link_image            = _{ "![" ~ (link_word | NEWLINE | link_star)+ ~ "]" ~ (link_image_url | link_label | !"(") }
+link_image_url        = _{ "(" ~ (link_data_char | WHITESPACE_S | NEWLINE | ("(" ~ link_data_char? ~ ")"))+ ~ ")" }
 link_emphasis         = _{ bold_italic | bold | italic_var_1 | italic_var_2 }
 link_star             =  { "*" }
 inline_link_wrapper   = _{ !comment ~ "<" ~ !"/" ~ inline_link ~ ">" }
