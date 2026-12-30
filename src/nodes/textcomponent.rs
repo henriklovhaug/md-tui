@@ -912,8 +912,12 @@ pub(crate) fn word_wrapping<'a>(
             continue;
         }
         // A forced break already started a fresh row; a separator space after
-        // it would add a leading space to the content.
+        // it would add a leading space to the content. The emptied word stays,
+        // it keeps the links before and after the break apart.
         if after_break && word.content().trim().is_empty() {
+            let mut separator = word.clone();
+            separator.set_content(String::new());
+            line.push(separator);
             continue;
         }
         after_break = false;

@@ -293,24 +293,14 @@ fn is_html_tag(raw: &str) -> bool {
 /// The label a reference link resolves by; `None` for non-reference links.
 fn ref_link_label(raw: &str) -> Option<String> {
     let trimmed = raw.trim_start_matches(['\n', ' ', '\t']);
-    if !trimmed.starts_with('[') || trimmed.starts_with("[[") || !trimmed.ends_with(']') {
+    if !trimmed.starts_with('[') || trimmed.starts_with("[[") {
         return None;
     }
-    let close = trimmed.find(']')?;
-    let text = &trimmed[1..close];
-    match trimmed[close + 1..].strip_prefix('[') {
-        Some(rest) => {
-            let end = rest.find(']')?;
-            let label = &rest[..end];
-            // The collapsed `[text][]` resolves by the text itself.
-            Some(if label.is_empty() {
-                text.to_owned()
-            } else {
-                label.to_owned()
-            })
-        }
-        None => Some(text.to_owned()),
-    }
+    let inner = trimmed[1..].strip_suffix(']')?;
+    // The text can hold an image with brackets of its own, the label cannot.
+    let (text, label) = inner.rsplit_once("][").unwrap_or((inner, ""));
+    // The collapsed `[text][]` resolves by the text itself.
+    Some(if label.is_empty() { text } else { label }.to_owned())
 }
 
 /// Resolved refs gain a link-data child; unresolved ones become literal text.
@@ -1318,6 +1308,10 @@ impl From<Rule> for MdParseEnum {
             | Rule::wiki_link
             | Rule::link_emphasis
             | Rule::ref_link_line
+            | Rule::link_text
+            | Rule::link_label
+            | Rule::link_image
+            | Rule::link_image_url
             | Rule::h_link
             | Rule::link_def_label
             | Rule::link_def_target
@@ -2126,6 +2120,73 @@ mod tests {
         // Regression: `*` no longer matches `link_word`, so the fallback has
         // to keep the text in a single selectable link.
         assert_link_selectable("[a * b](https://example.com)\n", &["a ", "*", " ", "b"]);
+    }
+
+    #[test]
+    fn a_linked_image_shows_its_alt_text_as_the_link() {
+        for (md, text) in [
+            (
+                "[![CI status](https://ci.example/badge.svg)](https://example.com)\n",
+                "CI status",
+            ),
+            (
+                "[![CI (main)](ci%20(main).svg \"CI\")](https://example.com)\n",
+                "CI (main)",
+            ),
+            (
+                "[![a](a.svg) ![b](b.svg) both](https://example.com)\n",
+                "a b both",
+            ),
+            (
+                "[![CI status](badge.svg)][ci]\n\n[ci]: https://example.com\n",
+                "CI status",
+            ),
+            (
+                "[![CI status][badge]][ci]\n\n[badge]: badge.svg\n[ci]: https://example.com\n",
+                "CI status",
+            ),
+            (
+                "[![badge]][ci]\n\n[badge]: badge.svg\n[ci]: https://example.com\n",
+                "badge",
+            ),
+            (
+                "# Name [![CI status](badge.svg)](https://example.com)\n",
+                "Name CI status",
+            ),
+            (
+                "- [![CI status](badge.svg)](https://example.com)\n",
+                "CI status",
+            ),
+            (
+                "| CI |\n| --- |\n| [![CI status](badge.svg)](https://example.com) |\n",
+                "CI status",
+            ),
+        ] {
+            let root = parse_markdown(None, md, 80);
+            let shown: String = root
+                .words()
+                .iter()
+                .filter(|w| w.is_renderable())
+                .map(|w| w.content())
+                .collect();
+            assert!(shown.ends_with(text), "{md:?} rendered as {shown:?}");
+            assert!(!shown.contains(['!', '[', ']']), "{md:?} as {shown:?}");
+            assert_eq!(link_urls(&root), ["https://example.com"], "{md:?}");
+        }
+    }
+
+    #[test]
+    fn a_hard_break_separates_two_links() {
+        let md = "[![one](1.svg)](https://one.example)  \n\
+                  [two](https://two.example)  \n\
+                  or [three](https://three.example)\n";
+        let mut root = parse_markdown(None, md, 80);
+        for (i, text) in ["one", "two", "three"].iter().enumerate() {
+            root.select(i).expect("select link");
+            assert_eq!(root.selected(), format!("https://{text}.example"));
+            assert_eq!(selected_words(&root), [*text]);
+            root.deselect();
+        }
     }
 
     #[test]
