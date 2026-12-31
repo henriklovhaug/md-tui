@@ -1,3 +1,12 @@
+# Version 0.13.2
+
+- Fix HTML tags without attributes like `<br>` and `<kbd>` losing their brackets
+  and turning into links; only URLs and email addresses in angle brackets are
+  links now (@Claniel)
+- Read every table line as its own row, so tables without outer pipes, with
+  short rows, or with an unmatched `$` or `[` in a cell no longer show as plain
+  text or "Malformed table" (@Claniel)
+
 # Version 0.13.1
 
 - Fix lists with `*` bullets merging items into one row instead of splitting

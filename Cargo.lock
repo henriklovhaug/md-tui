@@ -1533,9 +1533,9 @@ checksum = "bf36173d4167ed999940f804952e6b08197cae5ad5d572eb4db150ce8ad5d58f"
 
 [[package]]
 name = "latex-to-unicode"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd4163985a58a9b834744e3bb6bd6407ac193ac63617b9b1ce9f63ef3bede696"
+checksum = "9db2afb9d00ebd532ed5f5ae01c6a4d3ee15de19e2e291ad6b50a29c48b5f118"
 
 [[package]]
 name = "lazy_static"
@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "md-tui"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "arboard",
  "better-panic",
@@ -3019,9 +3019,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.157"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "itoa",
  "memchr",
@@ -3656,9 +3656,9 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-yaml"
-version = "0.7.2"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53c223db85f05e34794f065454843b0668ebc15d240ada63e2b5939f43ce7c97"
+checksum = "4398ce38cb0547c54f972b4b4fe6ec192d7cf432e838f1a45996c6ee3eb5c214"
 dependencies = [
  "cc",
  "tree-sitter-language",
