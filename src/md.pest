@@ -46,7 +46,8 @@ h_word                 =  { WHITESPACE_S* ~ p_char+ }
 italic_word_var_1      =  { WHITESPACE_S* ~ i_char_var_1+ }
 italic_word_var_2      =  { WHITESPACE_S* ~ i_char_var_2+ }
 latex_word             =  { WHITESPACE_S* ~ latex_char+ }
-link_data              =  { link_data_char+ }
+link_data              =  { ("<" ~ (!(NEWLINE | "<" | ">") ~ ANY)* ~ ">") | (link_data_char | link_data_parens)+ }
+link_data_parens       = _{ "(" ~ (link_data_char | ("(" ~ link_data_char? ~ ")"))* ~ ")" }
 link_word              =  { (link_presentation_char | WHITESPACE_S | "(" | ")")+ }
 strikethrough_word     =  { WHITESPACE_S* ~ s_char+ }
 wiki_link_alone        =  { wiki_link_char+ }
@@ -93,7 +94,10 @@ latex                 =  {
     NEWLINE? ~ WHITESPACE_S* ~ !"\\" ~ "$"+ ~ !" " ~ (NEWLINE ~ quote_prefix?)? ~ latex_word ~ (latex_word | (NEWLINE ~ quote_prefix?))* ~ "$"+ ~ !ASCII_ALPHANUMERIC
 }
 link                  =  { NEWLINE? ~ WHITESPACE_S* ~ (link_line | wiki_link | inline_link_wrapper | ref_link_line) }
-link_line             = _{ "[" ~ (link_text | link_image)+ ~ "]" ~ "(" ~ link_data+ ~ ")" }
+link_line             = _{ "[" ~ (link_text | link_image)+ ~ "]" ~ link_target }
+// The title is not shown. In `[a]([b](url))` the inner link is the useful one.
+link_target           = _{ "(" ~ !("[" ~ link_text+ ~ "](") ~ link_space? ~ link_data ~ (link_space ~ link_title)? ~ link_space? ~ ")" }
+link_space            = _{ (WHITESPACE_S+ ~ (NEWLINE ~ WHITESPACE_S*)?) | (NEWLINE ~ WHITESPACE_S*) }
 ref_link_line         = _{ "[" ~ ((link_text+ ~ "]" ~ link_label?) | ((link_text | link_image)+ ~ "]" ~ link_label)) }
 link_text             = _{ link_emphasis | link_word | NEWLINE | link_star }
 link_label            = _{ "[" ~ (!("]" | NEWLINE) ~ ANY)* ~ "]" }
@@ -192,14 +196,14 @@ table               = { NEWLINE? ~ table_head ~ (NEWLINE ~ table_line)* ~ NEWLIN
 quote           =  { (NEWLINE? ~ WHITESPACE_S* ~ ">" ~ ((quote_marking | sentence | " ")+ | NEWLINE))+ }
 footnote        =  { NEWLINE? ~ "[^" ~ footnote_ref ~ "]" ~ footnote_sentence+ }
 link_def        =  {
-    NEWLINE? ~ WHITESPACE_S* ~ "[" ~ link_def_label ~ "]:" ~ WHITESPACE_S* ~ link_def_target ~ (WHITESPACE_S+ ~ link_def_title)?
+    NEWLINE? ~ WHITESPACE_S* ~ "[" ~ link_def_label ~ "]:" ~ WHITESPACE_S* ~ link_def_target ~ (WHITESPACE_S+ ~ link_title)?
 }
 link_def_label  = @{ (!("]" | NEWLINE) ~ ANY)+ }
 link_def_target = @{ ("<" ~ (!(">" | NEWLINE) ~ ANY)* ~ ">") | ((!WHITESPACE_S ~ !NEWLINE ~ ANY)+) }
-link_def_title  = @{ ("\"" ~ (!("\"" | NEWLINE) ~ ANY)* ~ "\"") | ("'" ~ (!("'" | NEWLINE) ~ ANY)* ~ "'") | ("(" ~ (!(")" | NEWLINE) ~ ANY)* ~ ")") }
+link_title      = _{ ("\"" ~ (!("\"" | NEWLINE) ~ ANY)* ~ "\"") | ("'" ~ (!("'" | NEWLINE) ~ ANY)* ~ "'") | ("(" ~ (!(")" | NEWLINE) ~ ANY)* ~ ")") }
 block_sep       =  { NEWLINE }
 horizontal_sep  =  { NEWLINE? ~ "---" ~ "-"* }
-image           =  { NEWLINE? ~ "![" ~ alt_text ~ "](" ~ link_data+ ~ ")" }
+image           =  { NEWLINE? ~ "![" ~ alt_text ~ "]" ~ link_target }
 
 comment = _{ "<!--" ~ (NEWLINE | comment_char)+ ~ "-->" }
 

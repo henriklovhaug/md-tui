@@ -236,6 +236,10 @@ fn parse_text(pair: Pair<'_, Rule>, lines: &LineIndex, defs: &LinkDefs) -> Parse
         Rule::indented_code_line | Rule::indented_code_newline
     ) {
         pair.as_str().replace('\n', " ")
+    } else if pair.as_rule() == Rule::link_data {
+        strip_angle_brackets(pair.as_str())
+            .replace("\\(", "(")
+            .replace("\\)", ")")
     } else {
         inline_content(pair.as_str())
     };
@@ -1315,7 +1319,10 @@ impl From<Rule> for MdParseEnum {
             | Rule::h_link
             | Rule::link_def_label
             | Rule::link_def_target
-            | Rule::link_def_title
+            | Rule::link_title
+            | Rule::link_target
+            | Rule::link_space
+            | Rule::link_data_parens
             | Rule::wiki_presentation_char
             | Rule::footnote_ref_container
             | Rule::table_row
@@ -2173,6 +2180,80 @@ mod tests {
             assert!(!shown.contains(['!', '[', ']']), "{md:?} as {shown:?}");
             assert_eq!(link_urls(&root), ["https://example.com"], "{md:?}");
         }
+    }
+
+    #[test]
+    fn a_link_address_may_have_a_title_spaces_and_parentheses() {
+        for (target, url) in [
+            ("https://a.example \"The title\"", "https://a.example"),
+            ("https://a.example 'The title'", "https://a.example"),
+            ("https://a.example (The title)", "https://a.example"),
+            (" https://a.example ", "https://a.example"),
+            ("\nhttps://a.example\n\"The title\"", "https://a.example"),
+            ("<https://a.example> \"The title\"", "https://a.example"),
+            ("<my notes.md>", "my notes.md"),
+            (
+                "https://a.example/Tk_(software)",
+                "https://a.example/Tk_(software)",
+            ),
+            ("a(b(c)d)e.md \"(f)\"", "a(b(c)d)e.md"),
+            (
+                r"https://a.example/Tk_\(software\)",
+                "https://a.example/Tk_(software)",
+            ),
+        ] {
+            for (before, after) in [
+                ("See ", " now.\n"),
+                ("## See ", " now\n"),
+                ("- See ", " now\n"),
+                ("> See ", " now\n"),
+                ("**See ", " now**\n"),
+                ("| A |\n| --- |\n| See ", " now |\n"),
+            ] {
+                if target.contains('\n') && before != "See " {
+                    continue;
+                }
+                let md = format!("{before}[the page]({target}){after}");
+                let root = parse_markdown(None, &md, 80);
+                let shown: String = root
+                    .words()
+                    .iter()
+                    .filter(|w| w.is_renderable())
+                    .map(|w| w.content())
+                    .collect();
+                assert!(shown.contains("See the page now"), "{md:?} as {shown:?}");
+                assert_eq!(link_urls(&root), [url], "{md:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_linked_image_with_titles_opens_the_address_of_the_link() {
+        let root = parse_markdown(
+            None,
+            "[![CI](ci.svg \"Status\")](https://a.example \"Runs\")\n",
+            80,
+        );
+        assert_eq!(link_urls(&root), ["https://a.example"]);
+    }
+
+    #[test]
+    fn an_image_may_have_a_title() {
+        let root = parse_markdown(None, "![A cat](missing_(1).png \"Title\")\n", 80);
+        let shown: String = root.words().iter().map(|w| w.content()).collect();
+        assert_eq!(shown, "Image not found/fetched [A cat]");
+    }
+
+    #[test]
+    fn text_in_parentheses_that_is_no_address_stays_text() {
+        for md in ["[a](two words)\n", "[a](b \"c)\n", "[a](b(c)\n"] {
+            assert!(
+                link_urls(&parse_markdown(None, md, 80)).is_empty(),
+                "{md:?}"
+            );
+        }
+        let nested = parse_markdown(None, "[a]([b](https://b.example))\n", 80);
+        assert_eq!(link_urls(&nested), ["https://b.example"]);
     }
 
     #[test]
